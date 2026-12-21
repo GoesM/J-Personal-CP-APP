@@ -46,6 +46,51 @@ function copyTree(src, dst) {
   }
 }
 
+// Android only supports launcher aliases declared at install time.
+function writeLaunchers() {
+  const source = path.join(env, 'mbti/android');
+  const icons = fs
+    .readdirSync(source)
+    .filter((f) => /^[ei][ns][tf][jp]_[ei][ns][tf][jp]\.png$/.test(f))
+    .sort();
+  if (icons.length !== 16 * 16) throw Error('缺少情侣图标，请先运行 npm run build');
+  const layers = path.join(build, 'res/drawable-xxxhdpi');
+  const adaptive = path.join(build, 'res/mipmap-anydpi-v26');
+  fs.mkdirSync(layers, { recursive: true });
+  fs.mkdirSync(adaptive, { recursive: true });
+  const aliases = icons.map((file) => {
+    const key = path.basename(file, '.png');
+    const png = fs.readFileSync(path.join(source, file));
+    if (
+      png.length < 24 ||
+      png.toString('hex', 0, 8) !== '89504e470d0a1a0a' ||
+      png.readUInt32BE(16) !== 192 ||
+      png.readUInt32BE(20) !== 192
+    )
+      throw Error('情侣图标必须为 192 × 192 PNG 文件 ' + file);
+    fs.writeFileSync(path.join(layers, 'cp_' + file), png);
+    // The visible area of an adaptive icon is 72 of the 108 dp canvas.
+    fs.writeFileSync(
+      path.join(adaptive, 'cp_' + key + '.xml'),
+      `<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+        <background android:drawable="@android:color/white" />
+        <foreground><inset android:drawable="@drawable/cp_${key}" android:inset="16.67%" /></foreground>
+      </adaptive-icon>`,
+    );
+    return `<activity-alias android:name=".CoupleIcon_${key}" android:targetActivity=".LauncherActivity"
+            android:enabled="false" android:exported="true" android:icon="@mipmap/cp_${key}">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>`;
+  });
+  const template = fs.readFileSync(path.join(base, 'android/AndroidManifest.xml'), 'utf8');
+  const marker = '<!-- MBTI_LAUNCHERS -->';
+  if (template.split(marker).length !== 2) throw Error('AndroidManifest.xml 中的情侣图标占位符应恰好出现一次');
+  fs.writeFileSync(path.join(build, 'AndroidManifest.xml'), template.replace(marker, aliases.join('\n        ')));
+}
+
 const sourceDir = path.join(base, 'android/src/cn/goesm/jcp');
 const src = fs
   .readdirSync(sourceDir)
@@ -54,6 +99,7 @@ const src = fs
 copyTree(path.join(base, 'android/res'), path.join(build, 'res'));
 fs.mkdirSync(path.join(build, 'res/mipmap-xxxhdpi'));
 fs.copyFileSync(path.join(base, 'assets/icon.png'), path.join(build, 'res/mipmap-xxxhdpi/icon.png'));
+writeLaunchers();
 copyTree(path.join(base, 'dist'), path.join(build, 'assets'));
 if (!fs.existsSync(path.join(build, 'assets/index.html'))) throw Error('缺少 dist/index.html');
 run(tool('aapt2'), 'compile', '--dir', 'res', '-o', 'resources.zip');
@@ -66,7 +112,7 @@ run(
   '-I',
   androidJar,
   '--manifest',
-  path.join(base, 'android/AndroidManifest.xml'),
+  'AndroidManifest.xml',
   '--version-code',
   String(code),
   '--version-name',

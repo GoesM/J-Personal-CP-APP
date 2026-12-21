@@ -18,6 +18,9 @@ import app
 import manage
 
 
+MBTI_QUERY = {"QUERY_STRING": "features=mbti"}
+
+
 def example():
     return {
         "version": 1,
@@ -47,8 +50,8 @@ def request(secret=None, method="GET", path="/v1/data", value=None, **extra):
     return meta["code"], (json.loads(raw) if raw else None), meta["headers"]
 
 
-def put(secret, revision, data):
-    return request(secret, "PUT", value={"revision": revision, "data": data})
+def put(secret, revision, data, **extra):
+    return request(secret, "PUT", value={"revision": revision, "data": data}, **extra)
 
 
 class ApiTest(unittest.TestCase):
@@ -86,6 +89,74 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(request(HTTP_IF_NONE_MATCH='"1"')[0], 401)
         self.assertEqual(put(self.two, 0, app.EMPTY)[0], 409)
         self.assertEqual(request(self.one)[1], body)
+
+    def test_mbti_before_profile_setup_and_clear_one_side(self):
+        self.assertEqual(request(**MBTI_QUERY)[0], 401)
+        self.assertEqual(put(None, 0, app.EMPTY, **MBTI_QUERY)[0], 401)
+        initial = request(self.one, **MBTI_QUERY)[1]
+        blank = {"male": "", "female": ""}
+        self.assertEqual(initial, {"revision": 0, "data": {**app.EMPTY, "mbti": blank}})
+        for rev, (male, female) in enumerate([
+            ("INTJ", ""), ("INTJ", "ENFP"), ("", "ENFP"), ("", ""),
+        ]):
+            doc = {**app.EMPTY, "mbti": {"male": male, "female": female}}
+            code, response, headers = put(self.one, rev, doc, **MBTI_QUERY)
+            self.assertEqual((code, response), (200, {"revision": rev + 1, "data": doc}))
+            self.assertEqual(headers["ETag"], f'"{rev + 1}"')
+            self.assertEqual(request(self.two, **MBTI_QUERY)[1], response)
+            self.assertEqual(request(self.two, HTTP_IF_NONE_MATCH=headers["ETag"], **MBTI_QUERY)[0], 304)
+            self.assertEqual(request(self.two)[1]["data"], app.EMPTY)
+
+    def test_old_client_and_import_keep_new_client_choices(self):
+        pair = {"male": "ISTJ", "female": "ESFP"}
+        full = {**app.EMPTY, "mbti": pair}
+        self.assertEqual(put(self.one, 0, full, **MBTI_QUERY)[0], 200)
+        # A late 1.1.0 writer must refresh, even if only MBTI has changed.
+        self.assertEqual(put(self.two, 0, example())[0], 409)
+        self.assertEqual(request(self.two, HTTP_IF_NONE_MATCH='"0"')[1],
+                         {"revision": 1, "data": app.EMPTY})
+        imported = put(self.one, 1, example(), **MBTI_QUERY)[1]
+        self.assertEqual(imported, {"revision": 2, "data": {**example(), "mbti": pair}})
+        old = request(self.two)[1]["data"]
+        self.assertEqual(old, example())
+        old["profile"]["nameA"] = "小雨"
+        self.assertEqual(put(self.two, 2, old)[:2], (200, {"revision": 3, "data": old}))
+        self.assertEqual(put(self.one, 2, full, **MBTI_QUERY)[0], 409)
+        manage.initialize()
+        self.assertEqual(request(self.one, **MBTI_QUERY)[1],
+                         {"revision": 3, "data": {**old, "mbti": pair}})
+
+    def test_mbti_whitelist_and_legacy_shape(self):
+        for value in [
+            None, [], {}, {"male": "ISTJ"}, {"female": "ESFP"},
+            {"male": "", "female": "", "token": "invalid"},
+            *({"male": v, "female": ""} for v in
+              (False, 0, None, [], {}, "intj", "ESTP ", " INFP", "ENTJ\n", "INTJ-A", "XXXX")),
+            {"male": "", "female": "ABCD"},
+        ]:
+            code, body, _ = put(self.one, 0, {**app.EMPTY, "mbti": value}, **MBTI_QUERY)
+            self.assertEqual((code, body), (400, {"error": "invalid_document"}))
+        doc = {**app.EMPTY, "mbti": {"male": "INTJ", "female": "ENFP"}}
+        self.assertEqual(put(self.one, 0, doc)[0], 400)
+        self.assertEqual(put(self.one, 0, {**doc, "extra": 1}, **MBTI_QUERY)[0], 400)
+        self.assertEqual(request(self.two)[1]["revision"], 0)
+        for rev, code in enumerate("ISTJ ISFJ INFJ INTJ ISTP ISFP INFP INTP "
+                                   "ESTP ESFP ENFP ENTP ESTJ ESFJ ENFJ ENTJ".split()):
+            doc["mbti"] = {"male": code, "female": code}
+            self.assertEqual(put(self.one, rev, doc, **MBTI_QUERY)[0], 200)
+
+    def test_restore_both_legacy_and_mbti_snapshots(self):
+        # Migration requires no rewriting of records, including the oldest ones.
+        self.assertEqual(put(self.one, 0, example())[0], 200)
+        pair = {"male": "ENTP", "female": "INFJ"}
+        data = {**example(), "mbti": pair}
+        self.assertEqual(put(self.two, 1, data, **MBTI_QUERY)[0], 200)
+        self.assertEqual(manage.restore(1, 2), 3)
+        self.assertEqual(request(self.two, **MBTI_QUERY)[1]["data"],
+                         {**example(), "mbti": {"male": "", "female": ""}})
+        self.assertEqual(manage.restore(2, 3), 4)
+        self.assertEqual(request(self.one)[1], {"revision": 4, "data": example()})
+        self.assertEqual(request(self.two, **MBTI_QUERY)[1], {"revision": 4, "data": data})
 
     def test_only_digests_are_persisted_and_revocation_is_independent(self):
         with app.database() as db:

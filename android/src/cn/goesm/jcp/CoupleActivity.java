@@ -13,7 +13,7 @@ import java.io.*;
 import java.util.concurrent.*;
 import org.json.*;
 
-public final class MainActivity extends Activity {
+public final class CoupleActivity extends Activity {
     private static final int NOTIFICATIONS = 32;
     private static final String PERMISSION = "android.permission.POST_NOTIFICATIONS";
     private static final String ORIGIN = "https://appassets.androidplatform.net";
@@ -174,6 +174,7 @@ public final class MainActivity extends Activity {
             switch (method) {
                 case "load": value = vault.load(); break;
                 case "save": vault.save(args.getJSONObject("state")); break;
+                case "setCoupleIcon": value = CoupleIcons.set(this, args == null ? null : args.opt("key")); break;
                 case "cloudInfo": case "cloudConnect": case "cloudRead": case "cloudWrite": case "cloudForget":
                     value = Cloud.invoke(vault, method, args); break;
                 case "latest": value = GitHub.latest(); break;

@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const fakeCloud = require('./fake-cloud.cjs');
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-module.exports = async (win) => {
+module.exports = async (win, app) => {
   const wc = win.webContents;
   const js = (str) => wc.executeJavaScript(str);
   const readCloud = () => js("window.cp.invoke('cloudRead')");
@@ -37,15 +37,26 @@ module.exports = async (win) => {
     await visible('[data-action=profile]');
     assert.deepEqual(await js("window.cp.invoke('cloudInfo')"), { url: fakeCloud.device.url });
   };
+  const capture = async () => {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await wc.capturePage(undefined, { stayAwake: true });
+      } catch (error) {
+        // Chromium may not have submitted a compositor frame yet after resize.
+        if (error.message !== 'UnknownVizError' || attempt === 4) throw error;
+        await wait(100);
+      }
+    }
+  };
   const shot = async (name) => {
     // Hidden windows may still hold the previous frame after switching dialogs.
-    await wc.capturePage(undefined, { stayAwake: true });
+    await capture();
     wc.invalidate();
     await wait(320);
     const size = await js(
       "[innerWidth,innerHeight,document.body.scrollWidth,document.documentElement.scrollHeight,document.querySelector('dialog[open]')?.scrollWidth||0]",
     );
-    const im = await wc.capturePage(undefined, { stayAwake: true });
+    const im = await capture();
     fs.writeFileSync('env/' + name + '.png', im.toPNG());
     console.log(name, size);
     assert.ok(size[2] <= size[0] + 1 && size[4] <= size[0], name + ' overflow');
@@ -215,6 +226,80 @@ module.exports = async (win) => {
     await dismissed();
     assert.deepEqual((await readCloud()).data, legacy.data);
     assert.deepEqual(await js("window.cp.invoke('load')"), legacy);
+    const imageSrc = (selector) => js(`document.querySelector('${selector}').getAttribute('src')`);
+    const checkIcon = async (key) => {
+      const expected = key ? 'mbti/' + key + '.svg' : 'icon.svg';
+      await until(`document.querySelector('.brand img')?.getAttribute('src') === '${expected}'`);
+      await wait(100);
+      const file = require('node:path').join(app.getPath('userData'), 'appearance.json');
+      assert.equal(fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)).key : '', key);
+    };
+    win.setContentSize(1280, 838);
+    await click('go', 'settings');
+    await checkIcon('');
+    await click('mbti');
+    assert.equal(await js("document.querySelectorAll('.mt-grid button').length"), 16);
+    await click('mt-type', 'INTJ');
+    assert.equal(await imageSrc('.mt-preview'), 'icon.svg');
+    await click('mt-type', 'ENFP');
+    assert.equal(await imageSrc('.mt-preview'), 'mbti/intj_enfp.svg');
+    assert.equal((await readCloud()).data.mbti.male, '');
+    await shot('mbti');
+    await fill({});
+    await checkIcon('intj_enfp');
+    assert.deepEqual((await readCloud()).data.mbti, { male: 'INTJ', female: 'ENFP' });
+    await reload();
+    await checkIcon('intj_enfp');
+    win.setContentSize(390, 844);
+    await click('go', 'settings');
+    await shot('mbti-settings');
+    await click('mbti');
+    await click('mt-type', 'ENFP');
+    assert.equal(await imageSrc('.mt-preview'), 'mbti/enfp_enfp.svg');
+    await click('mt-side', 'female');
+    await click('mt-type', 'INTJ');
+    assert.equal(await imageSrc('.mt-preview'), 'mbti/enfp_intj.svg');
+    await shot('mbti-mobile');
+    win.setContentSize(320, 610);
+    await shot('mbti-small');
+    await click('close');
+    await checkIcon('intj_enfp');
+    await click('mbti');
+    await click('mt-clear');
+    await fill({});
+    assert.deepEqual((await readCloud()).data.mbti, { male: '', female: 'ENFP' });
+    await checkIcon('');
+    const remote = await readCloud();
+    remote.data.mbti = { male: 'ISFJ', female: 'ISFJ' };
+    await fakeCloud('cloudWrite', remote);
+    await click('sync');
+    await click('@refresh');
+    await dismissed();
+    await checkIcon('isfj_isfj');
+    await click('mbti');
+    await click('mt-reset');
+    await fill({});
+    await checkIcon('');
+    assert.deepEqual((await readCloud()).data.mbti, { male: '', female: '' });
+    await click('mbti');
+    await click('mt-type', 'ENTJ');
+    await click('mt-type', 'INFJ');
+    fakeCloud.error = '无法连接云服务器';
+    await fill({}, '.error:not(:empty)');
+    await checkIcon('');
+    fakeCloud.error = '';
+    await fill({});
+    await checkIcon('entj_infj');
+    await click('sync');
+    await click('@forget');
+    await click('@confirm-forget');
+    await dismissed();
+    await wait(150);
+    const cache = require('node:path').join(app.getPath('userData'), 'appearance.json');
+    assert.equal(JSON.parse(fs.readFileSync(cache)).key, '');
+    await click('sync');
+    await login();
+    await checkIcon('entj_infj');
     console.log('UI PASS');
   } catch (e) {
     console.log(await js('document.body.innerText.slice(-600)'));

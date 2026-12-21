@@ -89,7 +89,12 @@ def flag(value):
     return type(value) is bool
 
 
+def personality(value):
+    return text(value) and (value == "" or re.fullmatch(r"[EI][SN][TF][JP]", value) is not None)
+
+
 PROFILE = dict(nameA=text, nameB=text, since=optional_date)
+MBTI = dict(male=personality, female=personality)
 COLLECTIONS = {
     "events": dict(id=identifier, title=title, month=integer(1, 12), day=integer(1, 31),
                    lunar=flag, remind=flag),
@@ -106,9 +111,11 @@ def fields(obj, schema):
 
 
 def validate(data):
-    """Keep the wire document limited to the shared application records."""
-    require(isinstance(data, dict) and data.keys() == EMPTY.keys())
+    """Accept snapshots from before and after MBTI support, including restores."""
+    require(isinstance(data, dict) and data.keys() - {"mbti"} == EMPTY.keys())
     require(type(data["version"]) is int and data["version"] == 1)
+    if "mbti" in data:
+        fields(data["mbti"], MBTI)
     if data["profile"] != {}:
         fields(data["profile"], PROFILE)
     ids = {}
@@ -143,7 +150,7 @@ class Problem(Exception):
         self.error = error
 
 
-def read_update(env):
+def read_update(env, with_mbti):
     if env.get("CONTENT_TYPE", "").partition(";")[0].strip().lower() != "application/json":
         raise Problem(415, "json_required")
     size = env.get("CONTENT_LENGTH") or ""
@@ -158,10 +165,12 @@ def read_update(env):
         obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
         require(isinstance(obj, dict) and obj.keys() == {"revision", "data"})
         require(type(obj["revision"]) is int and 0 <= obj["revision"] < 2**53)
-        validate(obj["data"])
-        document = encode(obj["data"])
+        data = obj["data"]
+        validate(data)
+        require(with_mbti or "mbti" not in data)
+        document = encode(data)
         document.encode("utf-8")  # Reject unpaired surrogate escapes before SQLite.
-        return obj["revision"], document
+        return obj["revision"], data, document
     except (ValueError, RecursionError):
         raise Problem(400, "invalid_document") from None
 
@@ -169,6 +178,11 @@ def read_update(env):
 def authorize(db, key):
     if not db.execute("SELECT 1 FROM devices WHERE digest=?", (key,)).fetchone():
         raise Problem(401, "unauthorized")
+
+
+def read_snapshot(db, revision):
+    row = db.execute("SELECT document FROM snapshots WHERE revision=?", (revision,)).fetchone()
+    return json.loads(row[0])
 
 
 def dispatch(env):
@@ -187,12 +201,13 @@ def dispatch(env):
     if not match:
         raise Problem(401, "unauthorized")
     key = digest(match[1])
+    with_mbti = env.get("QUERY_STRING") == "features=mbti"
     with database() as db:
         if method == "PUT":
             # Don't read untrusted bodies before authentication or hold a
             # database write lock while the network or JSON decoder is busy.
             authorize(db, key)
-            expected, document = read_update(env)
+            expected, data, document = read_update(env, with_mbti)
             db.execute("BEGIN IMMEDIATE")
         else:
             db.execute("BEGIN")
@@ -205,14 +220,24 @@ def dispatch(env):
             etag = f'"{revision}"'
             if env.get("HTTP_IF_NONE_MATCH") == etag:
                 return 304, None, [("ETag", etag)]
-            document = db.execute(
-                "SELECT document FROM snapshots WHERE revision=?", (revision,)
-            ).fetchone()[0]
+            data = read_snapshot(db, revision)
         else:
             if expected != revision:
                 raise Problem(409, "revision_conflict")
+            # Older clients and legacy imports don't know this field. Preserve
+            # it from the checked revision while holding the same write lock.
+            if "mbti" not in data:
+                current = read_snapshot(db, revision)
+                if "mbti" in current:
+                    data["mbti"] = current["mbti"]
+                    document = encode(data)
             revision = add_snapshot(db, revision, document)
-        payload = {"revision": revision, "data": json.loads(document)}
+        # v1.1.0 strictly validates the exact six data keys on both GET and PUT.
+        if with_mbti:
+            data.setdefault("mbti", {"male": "", "female": ""})
+        else:
+            data.pop("mbti", None)
+        payload = {"revision": revision, "data": data}
         return 200, payload, [("ETag", f'"{revision}"')]
 
 

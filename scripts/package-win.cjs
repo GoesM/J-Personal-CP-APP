@@ -5,6 +5,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const resedit = require('resedit');
 const pkg = require('../package.json');
+const { types, pairs } = require('../desktop/couple-icon.cjs');
 
 const root = path.resolve(__dirname, '..');
 const runtime = path.dirname(require('electron'));
@@ -81,6 +82,7 @@ for (const file of [
   'desktop/main.cjs',
   'desktop/preload.cjs',
   'desktop/bridge.cjs',
+  'desktop/couple-icon.cjs',
   'assets/icon.ico',
   'dist/index.html',
   'dist/style.css',
@@ -88,10 +90,17 @@ for (const file of [
   'dist/icon.svg',
   'dist/winter.svg',
   'dist/THIRD_PARTY_NOTICES.txt',
+  ...[...types, ...pairs].map((key) => 'dist/mbti/' + key + '.svg'),
 ]) {
   const destination = path.join(appDir, file);
   fs.mkdirSync(path.dirname(destination), { recursive: true });
   fs.copyFileSync(path.join(root, file), destination);
+}
+const iconDir = path.join(appDir, 'assets', 'mbti');
+fs.mkdirSync(iconDir, { recursive: true });
+for (const key of pairs) {
+  const name = key + '.ico';
+  fs.copyFileSync(path.join(root, 'env', 'mbti', 'windows', name), path.join(iconDir, name));
 }
 execFileSync(path.join(unpacked, exeName), ['--smoke-test'], {
   windowsHide: true,

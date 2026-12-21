@@ -1,3 +1,4 @@
+import { isType } from './mbti.mjs';
 // Keep the sync document separate from local preferences, credentials and the
 // common ancestor. Reject unknown fields rather than publishing them by mistake.
 const text = (v) => typeof v === 'string';
@@ -15,6 +16,7 @@ const optionalDate = (v) => v === '' || date(v);
 const byStart = (a, b) => a.start.localeCompare(b.start);
 const endOf = (cycle) => cycle.end || cycle.start;
 const shape = {
+  mbti: { male: isType, female: isType },
   profile: { nameA: text, nameB: text, since: optionalDate },
   events: {
     id: identifier,
@@ -55,9 +57,10 @@ export function validate(data) {
   check(
     plain(data) &&
       data.version === 1 &&
-      Object.keys(data).length === Object.keys(empty()).length &&
+      Object.keys(data).length === Object.keys(empty()).length + Number(has(data, 'mbti')) &&
       Object.keys(empty()).every((key) => has(data, key)),
   );
+  if (has(data, 'mbti')) checkFields('mbti', data.mbti);
   check(plain(data.profile));
   if (Object.keys(data.profile).length) checkFields('profile', data.profile);
   const ids = {};
@@ -86,6 +89,9 @@ function equal(a, b) {
   return keys.length === Object.keys(b).length && keys.every((key) => has(b, key) && equal(a[key], b[key]));
 }
 const labels = {
+  mbti: '情侣图标',
+  male: '男生 MBTI · 左侧',
+  female: '女生 MBTI · 右侧',
   profile: '两人资料',
   events: '纪念日',
   activities: '活动',
@@ -106,6 +112,7 @@ const labels = {
 // Keep dates atomic: a month from one device and a day from another could
 // combine into a date that neither person chose, or even a nonexistent date.
 const groups = {
+  mbti: [['male'], ['female']],
   profile: [['nameA'], ['nameB'], ['since']],
   events: [['title'], ['month', 'day', 'lunar'], ['remind']],
   activities: [['title'], ['score'], ['companions'], ['plan'], ['notes']],
@@ -231,6 +238,13 @@ export function merge(base, local, remote, choices = {}) {
   }
   const profiles = data.map((item) => (Object.keys(item.profile).length ? item.profile : undefined));
   merged.profile = row('profile', profiles, '我们的资料') || {};
+  if (data.some((item) => has(item, 'mbti'))) {
+    merged.mbti = row(
+      'mbti',
+      data.map((item) => item.mbti ?? { male: '', female: '' }),
+      '我们的 MBTI',
+    );
+  }
   const linked = overlappingCycles(data[1].cycles, data[2].cycles);
   for (const kind of ['events', 'cycles', 'activities']) {
     const maps = indexes.map((s) => s[kind]);

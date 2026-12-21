@@ -106,7 +106,7 @@ async function exchange(config, method, { revision, data } = {}) {
   if (put && (!data || typeof data !== 'object' || Array.isArray(data))) throw Error('云端数据格式无效。');
   const body = put ? Buffer.from(JSON.stringify({ revision, data })) : null;
   if (body?.length > maxWrite) throw Error('数据超过 4 MiB，无法保存。');
-  const endpoint = new URL(config.url + '/v1/data');
+  const endpoint = new URL(config.url + '/v1/data?features=mbti');
   const signal = AbortSignal.timeout(25000);
   let socket;
   let response;

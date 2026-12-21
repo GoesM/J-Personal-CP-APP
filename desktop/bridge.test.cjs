@@ -133,7 +133,7 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
   assert.deepEqual(await cloudClient(store)('cloudInfo'), { url });
   await assert.rejects(client('cloudWrite', { revision: 0, data: { note: '冰'.repeat(1400000) } }), /4 MiB/);
   assert.equal(calls[0].headers.authorization, 'Bearer ' + token);
-  assert.equal(calls[0].url, '/jcp/v1/data');
+  assert.equal(calls[0].url, '/jcp/v1/data?features=mbti');
   status = 304;
   assert.equal(await client('cloudRead', { revision: 0 }), null);
   assert.equal(calls[1].headers['if-none-match'], '"0"');
@@ -141,6 +141,7 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
   status = 409;
   await assert.rejects(client('cloudWrite', body), /CONFLICT/);
   assert.equal(calls[2].method, 'PUT');
+  assert.equal(calls[2].url, calls[0].url);
   assert.deepEqual(JSON.parse(calls[2].body), body);
   assert.equal(calls[2].headers['content-length'], String(calls[2].body.length));
   assert.equal(calls[2].headers['content-type'], 'application/json');

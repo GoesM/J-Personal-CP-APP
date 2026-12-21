@@ -7,15 +7,22 @@
     <application android:label="J人情侣APP" android:icon="@mipmap/icon"
         android:theme="@android:style/Theme.Material.Light.NoActionBar"
         android:allowBackup="false" android:usesCleartextTraffic="false">
-        <activity android:name=".MainActivity" android:exported="true"
+        <activity android:name=".CoupleActivity" android:exported="false"
             android:launchMode="singleTask" android:enableOnBackInvokedCallback="false"
             android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|keyboardHidden">
+            android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".LauncherActivity" android:exported="false"
+            android:theme="@android:style/Theme.NoDisplay" android:taskAffinity=""
+            android:excludeFromRecents="true" android:noHistory="true" />
+        <!-- Keep the original launcher component so pinned icons survive upgrades. -->
+        <activity-alias android:name=".MainActivity" android:targetActivity=".LauncherActivity"
+            android:enabled="true" android:exported="true" android:icon="@mipmap/icon">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <!-- MBTI_LAUNCHERS -->
         <receiver android:name=".Reminders" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>

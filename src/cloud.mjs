@@ -40,7 +40,9 @@ export async function saveDocument(call, base, desired, resolve) {
 export async function importRecords(call, base, legacy) {
   if (!isEmpty(base.data) || !legacy || isEmpty(legacy)) throw Error('仅能将已有记录导入空的私人空间。');
   try {
-    return snapshot(await call('cloudWrite', { revision: base.revision, data: validate(legacy) }));
+    const data = {...validate(legacy)};
+    if (base.data.mbti) data.mbti = base.data.mbti;
+    return snapshot(await call('cloudWrite', { revision: base.revision, data }));
   } catch (error) {
     if (error.message === 'CONFLICT') throw Error('云端已经更新。请刷新后再检查导入条件。');
     throw error;

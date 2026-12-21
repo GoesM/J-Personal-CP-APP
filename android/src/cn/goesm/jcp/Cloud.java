@@ -100,7 +100,7 @@ final class Cloud {
         byte[] body = put ? new JSONObject().put("revision", rev)
             .put("data", args.getJSONObject("data")).toString().getBytes(UTF_8) : null;
         if (put && body.length > MAX_WRITE) throw new IOException("数据超过 4 MiB，无法保存。");
-        HttpsURLConnection http = (HttpsURLConnection) new URL(url + "/v1/data").openConnection();
+        HttpsURLConnection http = (HttpsURLConnection) new URL(url + "/v1/data?features=mbti").openConnection();
         int status;
         try {
             if (pin != null) http.setSSLSocketFactory(pinnedFactory());

@@ -5,7 +5,15 @@
 const device = { url: 'https://couple.example.invalid/jcp', code: 'T'.repeat(43) };
 let connected = false;
 let revision = 0;
-let data = { version: 1, profile: {}, events: [], activities: [], logs: [], cycles: [] };
+let data = {
+  version: 1,
+  profile: {},
+  mbti: { male: '', female: '' },
+  events: [],
+  activities: [],
+  logs: [],
+  cycles: [],
+};
 const snapshot = () => ({ revision, data: structuredClone(data) });
 
 module.exports = async (method, args = {}) => {
@@ -27,7 +35,7 @@ module.exports = async (method, args = {}) => {
       if (!connected) throw Error('UNAUTHORIZED');
       if (args.revision !== revision) throw Error('CONFLICT');
       if (!args.data || args.data.version !== 1) throw Error('测试云端收到无效的数据结构。');
-      data = structuredClone(args.data);
+      data = structuredClone({ mbti: data.mbti, ...args.data });
       revision += 1;
       return snapshot();
     default:

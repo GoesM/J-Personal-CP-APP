@@ -9,6 +9,18 @@ $release = Join-Path $root 'release'
 $directory = Join-Path $release ("windows-" + $pkg.version)
 $exe = Join-Path $directory 'J人情侣APP.exe'
 $icon = Join-Path $directory 'resources\app\assets\icon.ico'
+$appearance = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'j-personal-cp\appearance.json'
+if (Test-Path -LiteralPath $appearance -PathType Leaf) {
+    try {
+        $key = (Get-Content -LiteralPath $appearance -Encoding UTF8 -Raw | ConvertFrom-Json).key
+        if ($key -is [string] -and $key -cmatch '\A[ie][ns][tf][jp]_[ie][ns][tf][jp]\z') {
+            $candidate = Join-Path $directory "resources\app\assets\mbti\$key.ico"
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $icon = $candidate }
+        }
+    } catch {
+        Write-Warning '无法读取本机图标设置，将使用默认心形图标。'
+    }
+}
 foreach ($file in @($exe, $icon)) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "发行文件不存在，已保留原快捷方式。$file" }
 }

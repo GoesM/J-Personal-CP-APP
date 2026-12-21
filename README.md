@@ -8,6 +8,21 @@
 
 [手机首页](docs/preview/mobile.png) · [日历](docs/preview/calendar.png) · [约会清单](docs/preview/activities.png) · [首次启动](docs/preview/welcome.png) · [登录](docs/preview/login.png) · [手机端冲突处理](docs/preview/android.png)
 
+## 选择情侣图标
+
+打开「设置 → 我们俩 → 情侣图标」。先选男生的 MBTI，再选女生的 MBTI，中央会预览两人的近景。点上方的左侧或右侧可以重选。两人可以同型，支持全部 256 种有序组合。
+
+点「保存并应用」后，两人的选择会保存在私人空间。其他已登录的新版客户端在下一次刷新时自动应用。任一方未选时显示原来的碎冰蓝爱心，已填的一项仍保留。「恢复默认」会清空两项，需要保存才生效。直接关闭只取消本次编辑。
+
+![在电脑上预览男生 INTJ、女生 ENFP 的图标](docs/preview/mbti.png)
+
+[手机端预览](docs/preview/mbti-mobile.png) · [在设置中找到图标入口](docs/preview/mbti-settings.png)
+
+- Windows 会更新窗口、托盘与指向当前程序的桌面快捷方式。EXE 文件本身保留原图标。固定到任务栏的旧入口可能仍显示系统缓存的图标。
+- Android 会更换应用列表中的启动图标。部分桌面需要稍等片刻，或从应用列表重新拖出快捷方式。
+- 两人的 MBTI 在私人空间内可见，设备上的图标也会体现配对。退出登录可恢复本机默认图标，云端选择不会删除。
+- 自托管用户请先升级后端。v1.1.0 客户端仍可读写其他记录，无法设置图标。
+
 ## 第一次连接
 
 **使用前需要部署后端，或向你们的服务器管理员获取 HTTPS 地址和本机专用的设备码。** 下载安装包不会自动开通云空间。一个服务实例对应一个共享空间，未授权设备无法读写记录。
@@ -53,6 +68,16 @@ Windows 需保留应用或托盘运行，退出后停止提醒。Android 需允�
 ## 本地开发
 
 在 Windows x64、Node.js 24 环境中运行。Android 的环境配置、密钥备份和覆盖安装见 [Android 构建说明](android/README.md)。
+
+构建依赖 [J-Persona-Design v0.5.0](https://github.com/GoesM/J-Persona-Design/tree/db2a470be8a9c72a4ffda3707bcff0b0c74ed99b)。已有同级 `J人形象设计` 目录时直接使用，也可将 `J_COUPLE_DESIGN` 指向设计仓库根目录。首次准备素材时可运行以下命令。
+
+```powershell
+git clone --filter=blob:none --sparse https://github.com/GoesM/J-Persona-Design.git "../J人形象设计"
+git -C "../J人形象设计" sparse-checkout set src
+git -C "../J人形象设计" checkout --detach db2a470be8a9c72a4ffda3707bcff0b0c74ed99b
+```
+
+构建时会离线生成 16 张头像和 256 组预览、Android 及 Windows 启动图标。人物来自 16Personalities / NERIS Analytics Limited，配对布局与调色由 J-Persona-Design 适配。请保留[素材来源说明](https://github.com/GoesM/J-Persona-Design/blob/db2a470be8a9c72a4ffda3707bcff0b0c74ed99b/LICENSE.md)。
 
 ```powershell
 npm ci

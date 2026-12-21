@@ -1,10 +1,15 @@
 # 发行说明
 
-## J人情侣APP v1.1.0 云端版
+## J人情侣APP v1.2.0 · 情侣图标
 
-**升级前请准备好自托管服务的 HTTPS 地址和设备码。** 两台设备连接同一个私人空间，各自登录一次。共同记录保存在云端，提醒偏好保留在本机。管理员可按设备撤销授权。
+打开「设置 → 情侣图标」，分别点选两人的 MBTI。男生在左，女生在右。中央会即时预览，点「保存并应用」即可更换图标。支持同型配对和全部 256 种有序组合。任一方未选时显示默认爱心，选择「恢复默认」并保存可同时清空两项。
 
-Android 和 Windows 在前台每 15 秒检查云端版本，编辑期间暂停刷新。两人同时修改同一条记录时，可对照本次编辑和云端内容，逐项选择保留的内容。保存需要服务器确认。断网后请重新连接并核对记录再重试。
+- 选择随私人空间同步。另一台设备打开或刷新应用时会自动应用。退出登录只恢复本机默认图标。
+- Android 更换启动图标。个别手机桌面刷新有延迟，若原快捷方式消失，请从应用列表重新拖出。
+- Windows 更新窗口、托盘和指向当前程序的桌面快捷方式。EXE 文件图标仍为默认爱心。
+- 自托管用户请先更新服务端，原有数据和设备码继续使用。未升级的 v1.1.0 客户端仍可读写原有记录。
+
+[图标预览](https://github.com/GoesM/J-Personal-CP-APP/blob/v1.2.0/docs/preview/mbti.png) · 人物来自 16Personalities / NERIS Analytics Limited，配对布局由 [J-Persona-Design](https://github.com/GoesM/J-Persona-Design/blob/db2a470be8a9c72a4ffda3707bcff0b0c74ed99b/COUPLE.md) 适配。
 
 ### 从 v1.0.0 迁移
 
@@ -16,8 +21,8 @@ Android 和 Windows 在前台每 15 秒检查云端版本，编辑期间暂停�
 
 | 文件 | 使用方式 |
 | --- | --- |
-| `J-Personal-CP-1.1.0-android.apk` | Android 8 及以上，建议使用新版系统 WebView。安装时按系统提示确认。 |
-| `J-Personal-CP-1.1.0-win-x64.zip` | Windows 10/11 x64。解压整个目录，运行 `J人情侣APP.exe`。EXE 未做 Authenticode 签名，Windows 可能显示未知发布者。 |
+| `J-Personal-CP-1.2.0-android.apk` | Android 8 及以上，建议使用新版系统 WebView。安装时按系统提示确认。 |
+| `J-Personal-CP-1.2.0-win-x64.zip` | Windows 10/11 x64。解压整个目录，运行 `J人情侣APP.exe`。EXE 未做 Authenticode 签名，Windows 可能显示未知发布者。 |
 | `SHA256SUMS.txt` | 包含上述两个安装包的 SHA-256，可用 PowerShell 的 `Get-FileHash` 核对。 |
 
 在「设置 → 检查更新」查看新版本。下载后校验发行附件的 SHA-256。Android 还会检查包名、版本和签名，再打开系统安装器。Windows 会打开下载目录，退出旧版本后解压新版到新目录即可，保留原 Windows 账户下的应用数据。

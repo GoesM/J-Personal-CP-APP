@@ -22,7 +22,7 @@ public final class Reminders extends BroadcastReceiver {
     private static void deliver(Context context, String title, String text) {
         NotificationManager manager = context.getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL, "每日提醒", NotificationManager.IMPORTANCE_DEFAULT));
-        PendingIntent open = PendingIntent.getActivity(context, ID, new Intent(context, MainActivity.class), FLAGS);
+        PendingIntent open = PendingIntent.getActivity(context, ID, new Intent(context, CoupleActivity.class), FLAGS);
         Notification notification = new Notification.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.reminder)
             .setContentTitle(title)

@@ -1,4 +1,6 @@
 import { call } from './bridge.mjs';
+import { iconPath, iconKey, createIconUpdater } from './mbti.mjs';
+import { picker, updatePicker, changePicker } from './mbti-ui.mjs';
 import { validate } from './sync.mjs';
 import { showCloud, resolveConflict } from './cloud-ui.mjs';
 import { snapshot, isEmpty, importRecords, saveDocument } from './cloud.mjs';
@@ -21,6 +23,7 @@ import { welcome, page, esc, icon, act, btn, ib, row, hearts, logList, presetBar
 const root = document.querySelector('#root'),
   dialog = document.querySelector('#sheet'),
   notice = document.querySelector('#notice');
+const applyIcon = createIconUpdater(call, (text) => setTimeout(() => toast(text), 500));
 const today = localDay(),
   ui = { section: 'home', tab: 0, filter: 0, today, selected: today };
 let state,
@@ -74,6 +77,8 @@ async function notify() {
 }
 function accept(next) {
   state = next;
+  document.querySelector('link[rel=icon]').href = iconPath(state.data.mbti);
+  void applyIcon(state.data.mbti);
   render();
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(notify, 240);
@@ -118,6 +123,7 @@ async function readCloud(automatic = false) {
     if (stale()) return;
     if (latest) unlock(latest);
     else if (source.status !== 'online') accept({ ...state, status: 'online' });
+    else void applyIcon(source.data.mbti);
   } catch (error) {
     if (stale()) return;
     const problem = failed(error);
@@ -248,6 +254,26 @@ function edit(kind, id = '', seed = {}) {
   const v = id ? find(kind, id) : seed;
   let body = '';
   switch (kind) {
+    case 'mbti': {
+      if (!data.mbti)
+        return modal(
+          '情侣图标',
+          '<p>当前私人空间还不支持 MBTI。请先将服务端升级至 v1.2.0，再重新连接。</p>',
+          btn('close', '知道了', null, 'primary'),
+        );
+      modal(
+        '情侣图标',
+        picker(),
+        btn('mt-reset', '恢复默认', 'RefreshCw', 'plain') + submit('保存并应用'),
+        kind,
+      );
+      updatePicker(
+        dialog.querySelector('form'),
+        data.mbti,
+        data.mbti.male && !data.mbti.female ? 'female' : 'male',
+      );
+      return;
+    }
     case 'profile':
       body =
         pair(
@@ -332,6 +358,13 @@ async function persist(form) {
     data = next.data;
   const r = { id: id || (form.dataset.draftId ??= crypto.randomUUID()) };
   switch (kind) {
+    case 'mbti':
+      data.mbti = { male: val('male'), female: val('female') };
+      if (data.mbti.male === state.data.mbti.male && data.mbti.female === state.data.mbti.female) {
+        close();
+        return applyIcon(state.data.mbti);
+      }
+      break;
     case 'preferences':
       next.prefs = {
         time: val('time'),
@@ -414,6 +447,8 @@ async function persist(form) {
   if (kind === 'activities') ui.filter = 0;
   if (!(await save(next, kind === 'preferences'))) return;
   close();
+  if (kind === 'mbti')
+    return toast(iconKey(state.data.mbti) ? '已保存，正在应用情侣图标' : '已保存，使用默认爱心图标');
   toast(id ? '修改已保存' : kind === 'logs' ? '已记入回忆册' : '已保存');
   if (kind === 'activities' && form.dataset.createLog && find('activities', r.id))
     edit('logs', '', { activityId: r.id, date: form.dataset.createLog });
@@ -510,11 +545,17 @@ async function action(a, id, button) {
       return a === 'open-day' ? go('calendar') : render();
     case 'profile':
     case 'preferences':
+    case 'mbti':
     case 'activities':
     case 'cycles':
     case 'events':
     case 'logs':
       return edit(a, id);
+    case 'mt-side':
+    case 'mt-type':
+    case 'mt-clear':
+    case 'mt-reset':
+      return changePicker(button.form, a, id);
     case 'date-activity':
       return edit('activities', '', { plan: d });
     case 'date-event':
@@ -679,6 +720,7 @@ async function start() {
     }
   } else {
     render();
+    void applyIcon();
     notify();
   }
   const poll = () => void readCloud(true);

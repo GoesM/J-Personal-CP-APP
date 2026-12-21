@@ -1,3 +1,4 @@
+import { iconPath, iconKey } from './mbti.mjs';
 import {
   createElement,
   CalendarDays,
@@ -403,12 +404,21 @@ export function logList(data, activityId = '') {
 function settings(state) {
   const { data, url, status, prefs } = state,
     { profile } = data;
+  const pair = data.mbti;
+  const description = !pair
+    ? '请先更新私人空间服务'
+    : iconKey(pair)
+      ? pair.male + ' × ' + pair.female + ' · 已配对'
+      : pair.male || pair.female
+        ? (pair.male || '未选') + ' × ' + (pair.female || '未选') + ' · 默认爱心'
+        : '选择两人的 MBTI · 默认爱心';
   return `<div class="columns"><section class="card">${section('我们俩')}
  ${row('profile', '', 'Heart', 'blue', profile.since ? (profile.nameA || '我') + ' 和 ' + (profile.nameB || '你') : '设置两人资料', profile.since ? showDate(profile.since, true) + ' 在一起' : '昵称与恋爱起始日')}
+ <button class="row mt-entry" ${act('mbti')}><img src="${iconPath(pair)}" alt=""><span class="fill"><b>情侣图标</b><small>${esc(description)}</small></span>${icon('ChevronRight', 16)}</button>
  ${row('preferences', '', 'Bell', 'violet', '每日提醒与周期设置', prefs.enabled ? prefs.time + ' · ' + (prefs.discreet ? '隐藏通知详情' : '显示通知详情') : '系统通知已关闭')}
  ${row('sync', '', 'Cloud', 'mint', '私人空间', (status === 'online' ? '已连接 · ' : '离线 · ') + url)}</section>
  <section class="card">${section('关于应用')}${row('updates', '', 'Download', 'blue', '检查更新', 'J人情侣APP · v' + APP_VERSION)}
- <p>两人资料、纪念日、经期、约会和日记保存在自己的服务器。所有已登录的设备都可以查看和修改。</p>
+ <p>两人资料、MBTI、纪念日、经期、约会和日记保存在自己的服务器。所有已登录的设备都可以查看和修改。</p>
  <p>提醒偏好和加密的登录凭据仅保存在本机。</p></section></div>`;
 }
 export function welcome({ url, status }, hasLegacy) {
@@ -445,7 +455,9 @@ export function page(state, u, canImport) {
     logs: () =>
       `<section class="card memories">${logList(state.data) || empty('BookHeart', '第一篇回忆，留给你们', '记录约会的日期、同行人和小日记，按时间相聚在这里。', 'choose-log', '写一篇')}</section>`,
   };
-  return `<aside><div class="brand"><img src="icon.svg" alt="">J人情侣</div><nav>${Object.entries(names)
+  return `<aside><button ${act('mbti')} class="brand" title="更换情侣图标"><img src="${iconPath(state.data.mbti)}" alt="">J人情侣</button><nav>${Object.entries(
+    names,
+  )
     .map(([k, n]) => btn('go', n, navs[k], current === k ? 'active' : '', k))
     .join(
       '',

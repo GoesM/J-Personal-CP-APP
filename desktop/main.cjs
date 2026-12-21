@@ -5,11 +5,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { vault, cloudClient, latest, download, dueReminder } = require('./bridge.cjs');
+const { createCoupleIcon } = require('./couple-icon.cjs');
 
 const root = path.resolve(__dirname, '..');
 const title = 'J人情侣APP';
 const index = path.join(root, 'dist', 'index.html');
-const icon = path.join(root, 'assets', 'icon.ico');
+const appId = 'cn.goesm.jcp';
 const uiTest = !app.isPackaged && process.argv.includes('--cp-test');
 const testing = uiTest || process.argv.includes('--smoke-test');
 let profile = path.join(app.getPath('appData'), 'j-personal-cp');
@@ -23,9 +24,9 @@ if (testing) {
 fs.mkdirSync(profile, { recursive: true });
 app.setPath('userData', profile);
 app.setPath('sessionData', profile);
-app.setAppUserModelId('cn.goesm.jcp');
+app.setAppUserModelId(appId);
 
-let win, tray, store, cloud, schedule, lastDay;
+let win, tray, store, cloud, icons, schedule, lastDay;
 let quitting = false;
 let downloading = false;
 
@@ -37,7 +38,7 @@ function reveal() {
 }
 
 function createTray() {
-  tray = new Tray(icon);
+  tray = new Tray(icons.file);
   tray.setToolTip(title);
   tray.on('click', reveal);
   tray.on('balloon-click', reveal);
@@ -58,7 +59,7 @@ function notify() {
   tray.displayBalloon({
     title: event.title.slice(0, 63),
     content: event.content.slice(0, 255),
-    icon,
+    icon: icons.file,
     iconType: 'custom',
     respectQuietTime: true,
   });
@@ -76,6 +77,8 @@ async function invoke(method, args) {
   switch (method) {
     case 'load':
       return store.read('state');
+    case 'setCoupleIcon':
+      return icons.set(args?.key);
     case 'save':
       if (!args.state || typeof args.state !== 'object') throw Error('本地数据格式无效。');
       store.write('state', args.state);
@@ -128,10 +131,13 @@ async function smoke() {
     await call('save', {state: probe});
     const saved = await call('load');
     const cleared = await call('cloudForget') && await call('cloudInfo') === null;
+    const iconChanged = await call('setCoupleIcon',{key:'intj_enfp'}) &&
+      await call('setCoupleIcon',{key:'enfp_intj'}) &&
+      await call('setCoupleIcon',{key:''});
     if (original) await call('save', {state: original});
     return { ui: rendered(),
       platform: window.cp.platform === 'windows', saved: saved.message === probe.message,
-      cloud: cleared, sandbox: typeof require === 'undefined' };
+      cloud: cleared, icon: iconChanged, sandbox: typeof require === 'undefined' };
   })()`);
   console.log('JCP_SMOKE ' + JSON.stringify(result));
   if (!Object.values(result).every(Boolean)) throw Error('Windows 冒烟测试未通过。');
@@ -141,6 +147,28 @@ async function start() {
   Menu.setApplicationMenu(null);
   store = vault(profile, safeStorage);
   cloud = cloudClient(store);
+  icons = createCoupleIcon({
+    root,
+    profile,
+    packaged: app.isPackaged,
+    shortcuts:
+      app.isPackaged && !testing && process.platform === 'win32'
+        ? { desktop: app.getPath('desktop'), executable: process.execPath, shell }
+        : null,
+    apply(file) {
+      win.setIcon(file);
+      if (app.isPackaged && process.platform === 'win32' && !testing) {
+        win.setAppDetails({
+          appId,
+          appIconPath: file,
+          appIconIndex: 0,
+          relaunchCommand: '"' + process.execPath + '"',
+          relaunchDisplayName: title,
+        });
+      }
+      tray?.setImage(file);
+    },
+  });
   if (!testing) {
     try {
       lastDay = store.read('last-notification');
@@ -162,7 +190,7 @@ async function start() {
     minWidth: 880,
     minHeight: 650,
     title,
-    icon,
+    icon: icons.file,
     backgroundColor: '#eff8ff',
     show: false,
     webPreferences: {
@@ -175,6 +203,11 @@ async function start() {
       devTools: !app.isPackaged,
     },
   });
+  try {
+    icons.restore();
+  } catch (error) {
+    console.warn(error.message);
+  }
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.webContents.session.setPermissionRequestHandler((_wc, _perm, respond) => respond(false));
