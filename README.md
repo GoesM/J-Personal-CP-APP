@@ -1,6 +1,6 @@
 # J人情侣APP 私人空间部署
 
-适用于 Ubuntu 22.04。一个实例提供一个共享空间，每台设备用独立设备码登录。持有有效设备码的人可以读写空间内全部记录，包括经期和日记。数据库以明文保存业务数据，只保存设备密钥的摘要。请限制主机、备份和管理终端的访问权限。
+适用于 Ubuntu 22.04。一个实例提供一个共享空间，每台设备用独立设备码登录。持有有效设备码的人可以读写空间内的共同资料，查看照片、经期、日记和操作日志。数据库以明文保存业务数据，只保存设备密钥的摘要。请限制主机、备份和管理终端的访问权限。
 
 ## 首次安装
 
@@ -10,12 +10,13 @@
 
 ```bash
 apt-get update
-apt-get install -y git nginx gunicorn python3 openssl curl iproute2 util-linux sqlite3
+apt-get install -y git nginx gunicorn python3 python3-pil openssl curl iproute2 util-linux sqlite3
 git clone --single-branch --branch deploy-server https://github.com/GoesM/J-Personal-CP-APP.git jcp-server
 cd jcp-server
 python3 -B -m unittest -v test_api
 read -r -p '客户端访问的公网 IPv4 地址：' public_address
 bash install.sh "$public_address"
+runuser -u jcp -- python3 -B /opt/jcp/manage.py migrate
 systemctl is-active jcp nginx
 curl -fsS --cacert /etc/jcp/server.crt --connect-to "$public_address:443:localhost:443" "https://$public_address/jcp/health"
 ```
@@ -34,13 +35,30 @@ runuser -u jcp -- python3 -B /opt/jcp/manage.py list
 
 在应用的「私人空间」中填写 `https://<公网地址>/jcp` 和完整设备码，登录后本机加密保存凭据。旧版记录可在云空间为空时确认导入一次。云端为准，断网时无法确认写入成功，重新连接后请刷新并核对记录。
 
-## MBTI 与旧版兼容
+## 已有空间升级到相册和日记版
 
-请先升级服务器，再启用客户端的 MBTI 功能。无需改动数据库结构、重写旧记录或重新签发设备码。MBTI 属于两人共用的云端资料，设置前无需填写昵称或相恋日期。两人的选择随其他记录一起保存和备份。
+1. 按下文「版本和备份」先做完整备份，核实可恢复。安装 `python3-pil`，按「更新和排查」安装新服务端。安装脚本不会自动迁移，原设备码继续有效。
+2. 执行 `runuser -u jcp -- python3 -B /opt/jcp/manage.py migrate --dry-run`。这会在写事务内演练全部步骤后回滚，期间其他写入可能短暂等待。演练不产生备份。迁移前旧端仍能读写，新端请求返回 426 和 `migration_required`。
+3. 两台设备都已备好新版客户端时，暂停编辑，更新备份，然后执行 `runuser -u jcp -- python3 -B /opt/jcp/manage.py migrate`。成功后立即生效，重复执行不会重复写入日志。失败会回滚。正式迁移后请在两端重新打开空间，分别选择本机身份，核对旧日记、资料和操作日志。
+4. 旧端仍可按旧格式读取。独立日记、缺日期的日记、相册和图片无法在旧端展示。旧端写入返回 426 和 `upgrade_required`，避免新字段被覆盖。不要让旧服务程序直接打开已迁移的数据库。需要回退时，先备份最新数据库，再恢复迁移前整库和匹配版本的服务程序。回退后新写入仅在最新备份中保留。
 
-- 新版客户端在读取和写入时使用 `/jcp/v1/data?features=mbti`。如有自定义反向代理，请保留查询参数。成功返回的记录包含 `data.mbti`，例如 `{"male":"INTJ","female":"ENFP"}`。两个字段都必须提供，每个值只能是 16 种大写 MBTI 类型之一或空字符串。清除一方时传空字符串，保留另一方的选择。
-- 旧版 v1.1.0 继续使用 `/jcp/v1/data`，收到的数据格式保持不变。旧版保存或导入旧记录时没有提供 `mbti`，服务器会保留当前选择。同一空间内各版本共用版本号，并发写入仍需核对版本。
-- 恢复包含 MBTI 的历史版本会恢复当时的选择。恢复到尚无 MBTI 字段的旧版本时，新版客户端看到两项都未设置。
+迁移保留已有版本号和时间，将旧日记作者及历史操作按约定统一标为男方。系统根据保留的相邻快照逐项重建操作，缺少前一版时标为「历史导入」，时间为该快照的 UTC 保存时间。无法还原快照之前的真实创建时间和已完全消失的记录。迁移之后，身份由客户端在本机选择并随写入声明，持有设备码的人可选择任一身份。服务端要求新日记和照片的作者与操作者一致，编辑或删除后重建同一条目也不能更换作者。归属用于共同记录，不能作为独立的身份认证凭证。
+
+## 数据接口
+
+所有数据请求都走 `/jcp/v1/data` 并携带 `Authorization: Bearer <设备密钥>`，自定义反向代理须保留查询参数。请求体为 JSON，单次最多 4 MiB。以下查询参数互斥。
+
+| 查询参数 | 用途 |
+| --- | --- |
+| `?features=memories` | GET 返回 `{revision,data}`。PUT 发送 `{revision,data,actor}`，`actor` 为 `male` 或 `female`，成功返回新版本和完整数据。两端同时写入时先成功的一方生效，另一方需刷新核对。 |
+| `?media=<小写 UUID>` | PUT 先上传 `{image,thumb}`，均为不带前缀的 Base64 JPEG，长边最多 2560 和 480 像素。两份内容完全相同可以重试，不能覆盖已有图片。GET 返回 `{image}`。 |
+| `?thumb=<小写 UUID>` | GET 仅返回缩略图 `{image}`。 |
+| `?audit=0` | GET 每页最多 50 条，按编号倒序，`more` 表示是否还有下一页。下一页传 `?audit=<上页最后一条的编号>`。PUT 仅允许 `{actor,action}`，动作限 `identity`、`preferences`、`login`、`logout`。 |
+| `?features=mbti` 或无参数 | 兼容旧客户端。无参数的 v1.1.0 不接收 MBTI，迁移前保存也会保留其他设备的 MBTI 设置。 |
+
+业务快照仅含照片索引和标签。上传图片后，仍须在一次版本写入中保存照片条目才会在相册中显示。相册标题最多 40 个 Unicode 字符。日记与照片的日期、活动、纪念日、相册可分别留空，非空引用必须存在。首页封面必须引用当前照片或留空。两人 MBTI 可在填写昵称前设置，`data.mbti` 的 `male` 和 `female` 各自使用大写类型或空字符串。
+
+服务端与业务写入一同提交逐项变更日志，不记录日记正文、同行人、经期日期和图片像素。日志可能保留活动、纪念日、相册的名称以及日记和照片的日期，删除对象后仍会保留。请勿把凭据写进名称。上传暂存图片本身不生成业务日志。登录、退出、切换身份及偏好设置依赖客户端上报，离线操作可能缺失。
 
 ## 设备撤销与证书更新
 
@@ -54,13 +72,15 @@ runuser -u jcp -- python3 -B /opt/jcp/manage.py revoke android
 
 ## 版本和备份
 
-查询最近 30 个版本及其 UTC 时间。恢复历史会新增一个版本，当前版本变化时拒绝恢复。
+查询最近 30 个版本及其 UTC 时间。恢复历史会新增一个版本，当前版本变化时拒绝恢复。已迁移空间恢复时保留历史日记作者和照片标注，恢复操作记为未知操作者。恢复到尚无 MBTI 的版本会清空两人的选择。
 
 ```bash
 runuser -u jcp -- python3 -B /opt/jcp/manage.py history
 ```
 
 例如，确认当前版本为 12 且需要恢复第 9 版时，执行 `runuser -u jcp -- python3 -B /opt/jcp/manage.py restore 9 --expected 12`。
+
+原图和缩略图单独存于同一 SQLite 库，每个保留版本只引用一份图片。暂存超过 24 小时且所有保留版本都不再引用的图片，在后续上传或保存时自动清理，也可运行 `runuser -u jcp -- python3 -B /opt/jcp/manage.py cleanup`。清理不保证立即缩小数据库文件。操作日志和作者归属不随快照轮换清除。请监测磁盘余量。
 
 版本历史与数据库同机存放。建议定期用 SQLite 在线备份接口生成一致副本，检查结果为 `ok` 后加密转存到独立位置，定期演练恢复。数据库使用 WAL，运行时单独复制主文件可能遗漏新数据。
 

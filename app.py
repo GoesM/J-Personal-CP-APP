@@ -11,6 +11,9 @@ from contextlib import contextmanager
 from http import HTTPStatus
 from pathlib import Path
 
+import memories
+from memories import Problem
+
 
 MAX_BYTES = 4 * 1024 * 1024
 KEEP_REVISIONS = 30
@@ -33,6 +36,7 @@ def database(*, initialize=False):
     db = sqlite3.connect(uri, uri=True, timeout=5, isolation_level=None)
     try:
         db.execute("PRAGMA synchronous=FULL")
+        db.execute("PRAGMA foreign_keys=ON")
         yield db
         db.commit()
     finally:
@@ -103,6 +107,15 @@ COLLECTIONS = {
     "logs": dict(id=identifier, activityId=identifier, date=date, companions=text, diary=text),
     "cycles": dict(id=identifier, start=date, end=optional_date),
 }
+TAGS = dict(date=optional_date, author=lambda value: value in memories.ROLES,
+            **{key: lambda value: value == "" or identifier(value)
+               for key in ("activityId", "eventId", "albumId")})
+EXPANDED = {
+    **COLLECTIONS,
+    "albums": dict(id=identifier, title=lambda value: title(value) and len(value) <= 40),
+    "photos": dict(id=lambda value: text(value) and memories.UUID.fullmatch(value), **TAGS),
+    "logs": dict(id=identifier, diary=text, companions=text, **TAGS),
+}
 
 
 def fields(obj, schema):
@@ -110,16 +123,19 @@ def fields(obj, schema):
     require(all(check(obj[key]) for key, check in schema.items()))
 
 
-def validate(data):
-    """Accept snapshots from before and after MBTI support, including restores."""
-    require(isinstance(data, dict) and data.keys() - {"mbti"} == EMPTY.keys())
+def validate(data, *, expanded=False):
+    require(isinstance(data, dict))
+    if expanded:
+        require(data.keys() == EMPTY.keys() | {"mbti", "photos", "albums", "coverId"})
+    else:
+        require(data.keys() - {"mbti"} == EMPTY.keys())
     require(type(data["version"]) is int and data["version"] == 1)
     if "mbti" in data:
         fields(data["mbti"], MBTI)
     if data["profile"] != {}:
         fields(data["profile"], PROFILE)
     ids = {}
-    for kind, schema in COLLECTIONS.items():
+    for kind, schema in (EXPANDED if expanded else COLLECTIONS).items():
         require(isinstance(data[kind], list))
         ids[kind] = set()
         for item in data[kind]:
@@ -129,8 +145,14 @@ def validate(data):
             if kind == "events":
                 last = 30 if item["lunar"] else calendar.monthrange(2000, item["month"])[1]
                 require(item["day"] <= last)
-            if kind == "logs":
+            if kind == "logs" and not expanded:
                 require(item["activityId"] in ids["activities"])
+    if expanded:
+        require(text(data["coverId"]) and (not data["coverId"] or data["coverId"] in ids["photos"]))
+        for kind in ("photos", "logs"):
+            for item in data[kind]:
+                for key, target in (("activityId", "activities"), ("eventId", "events"), ("albumId", "albums")):
+                    require(not item[key] or item[key] in ids[target])
     latest = ""
     for period in sorted(data["cycles"], key=lambda item: item["start"]):
         require(period["start"] > latest)
@@ -144,13 +166,7 @@ def unique_keys(pairs):
     return obj
 
 
-class Problem(Exception):
-    def __init__(self, status, error):
-        self.status = status
-        self.error = error
-
-
-def read_update(env, with_mbti):
+def read_json(env):
     if env.get("CONTENT_TYPE", "").partition(";")[0].strip().lower() != "application/json":
         raise Problem(415, "json_required")
     size = env.get("CONTENT_LENGTH") or ""
@@ -162,15 +178,24 @@ def read_update(env, with_mbti):
     try:
         raw = env["wsgi.input"].read(size)
         require(len(raw) == size)
-        obj = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
-        require(isinstance(obj, dict) and obj.keys() == {"revision", "data"})
+        return json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
+    except (ValueError, RecursionError):
+        raise Problem(400, "invalid_document") from None
+
+
+def read_update(obj, feature):
+    expanded = feature == "memories"
+    try:
+        expected = {"revision", "data", "actor"} if expanded else {"revision", "data"}
+        require(isinstance(obj, dict) and obj.keys() == expected)
+        require(not expanded or obj["actor"] in memories.ROLES)
         require(type(obj["revision"]) is int and 0 <= obj["revision"] < 2**53)
         data = obj["data"]
-        validate(data)
-        require(with_mbti or "mbti" not in data)
+        validate(data, expanded=expanded)
+        require(feature or "mbti" not in data)
         document = encode(data)
         document.encode("utf-8")  # Reject unpaired surrogate escapes before SQLite.
-        return obj["revision"], data, document
+        return obj["revision"], data, document, obj.get("actor")
     except (ValueError, RecursionError):
         raise Problem(400, "invalid_document") from None
 
@@ -183,6 +208,38 @@ def authorize(db, key):
 def read_snapshot(db, revision):
     row = db.execute("SELECT document FROM snapshots WHERE revision=?", (revision,)).fetchone()
     return json.loads(row[0])
+
+
+def save_memories(db, revision, data, document, actor):
+    previous = read_snapshot(db, revision)
+    memories.check_media(db, data)
+    memories.record_authors(db, previous, data, actor)
+    memories.audit_changes(db, previous, data, actor)
+    revision = add_snapshot(db, revision, document)
+    memories.link_media(db, revision, data)
+    return revision
+
+
+def route(query, method):
+    if query in ("", "features=mbti", "features=memories"):
+        return "data", query.partition("=")[2]
+    name, _, value = query.partition("=")
+    if name in ("media", "thumb") and memories.UUID.fullmatch(value):
+        if name == "thumb" and method == "PUT":
+            raise Problem(405, "method_not_allowed")
+        return name, value
+    if name == "audit" and re.fullmatch(r"0|[1-9][0-9]{0,15}", value) and int(value) < 2**53:
+        if method == "GET" or value == "0":
+            return name, int(value)
+    raise Problem(400, "invalid_query")
+
+
+def check_version(db, name, value, method):
+    if name != "data" or value == "memories":
+        if not memories.enabled(db):
+            raise Problem(426, "migration_required")
+    elif method == "PUT" and memories.enabled(db):
+        raise Problem(426, "upgrade_required")
 
 
 def dispatch(env):
@@ -201,18 +258,31 @@ def dispatch(env):
     if not match:
         raise Problem(401, "unauthorized")
     key = digest(match[1])
-    with_mbti = env.get("QUERY_STRING") == "features=mbti"
     with database() as db:
+        if method == "GET":
+            db.execute("BEGIN")
+        authorize(db, key)
+        name, value = route(env.get("QUERY_STRING", ""), method)
+        check_version(db, name, value, method)
         if method == "PUT":
             # Don't read untrusted bodies before authentication or hold a
             # database write lock while the network or JSON decoder is busy.
-            authorize(db, key)
-            expected, data, document = read_update(env, with_mbti)
+            obj = read_json(env)
+            if name == "data":
+                expected, data, document, actor = read_update(obj, value)
+            elif name == "media":
+                content = memories.parse_media(obj)
             db.execute("BEGIN IMMEDIATE")
-        else:
-            db.execute("BEGIN")
-        # Check again inside the transaction in case this device was revoked.
-        authorize(db, key)
+            # Recheck for revocation or migration during a slow upload.
+            authorize(db, key)
+            check_version(db, name, value, method)
+        if name == "audit":
+            result = memories.page(db, value) if method == "GET" else memories.personal_event(db, obj)
+            return 200, result, []
+        if name in ("media", "thumb"):
+            if method == "GET":
+                return 200, memories.download(db, value, name == "thumb"), []
+            return 200, memories.upload(db, value, content), []
         revision = db.execute("SELECT MAX(revision) FROM snapshots").fetchone()[0]
         if revision is None:
             raise Problem(503, "unavailable")
@@ -221,6 +291,8 @@ def dispatch(env):
             if env.get("HTTP_IF_NONE_MATCH") == etag:
                 return 304, None, [("ETag", etag)]
             data = read_snapshot(db, revision)
+            if value != "memories" and memories.enabled(db):
+                memories.legacy(data)
         else:
             if expected != revision:
                 raise Problem(409, "revision_conflict")
@@ -231,9 +303,12 @@ def dispatch(env):
                 if "mbti" in current:
                     data["mbti"] = current["mbti"]
                     document = encode(data)
-            revision = add_snapshot(db, revision, document)
+            if value == "memories":
+                revision = save_memories(db, revision, data, document, actor)
+            else:
+                revision = add_snapshot(db, revision, document)
         # v1.1.0 strictly validates the exact six data keys on both GET and PUT.
-        if with_mbti:
+        if value:
             data.setdefault("mbti", {"male": "", "female": ""})
         else:
             data.pop("mbti", None)

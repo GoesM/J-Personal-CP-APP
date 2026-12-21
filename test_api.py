@@ -1,5 +1,6 @@
 """Run with python3 -B -m unittest -v test_api inside server/."""
 
+import base64
 import concurrent.futures
 import copy
 import io
@@ -14,11 +15,19 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from PIL import Image
+
 import app
 import manage
+import memories
 
 
 MBTI_QUERY = {"QUERY_STRING": "features=mbti"}
+NEW_QUERY = {"QUERY_STRING": "features=memories"}
+PHOTO_ID = "0c884a12-1d3a-4220-8acd-6241a22ad9af"
+MEDIA_QUERY = {"QUERY_STRING": "media=" + PHOTO_ID}
+THUMB_QUERY = {"QUERY_STRING": "thumb=" + PHOTO_ID}
+AUDIT_QUERY = {"QUERY_STRING": "audit=0"}
 
 
 def example():
@@ -52,6 +61,31 @@ def request(secret=None, method="GET", path="/v1/data", value=None, **extra):
 
 def put(secret, revision, data, **extra):
     return request(secret, "PUT", value={"revision": revision, "data": data}, **extra)
+
+
+def update(secret, revision, data, actor="female"):
+    value = {"revision": revision, "data": data, "actor": actor}
+    return request(secret, "PUT", value=value, **NEW_QUERY)
+
+
+def make_image(width=20, fmt="JPEG"):
+    output = io.BytesIO()
+    Image.new("RGB", (width, 12), "blue").save(output, fmt)
+    return base64.b64encode(output.getvalue()).decode("ascii")
+
+
+def media():
+    return {"image": make_image(800), "thumb": make_image(120)}
+
+
+def with_photo():
+    doc = memories.convert(example())
+    doc["albums"].append(dict(id="b", title="一起旅行"))
+    doc["photos"].append(dict(id=PHOTO_ID, date="", activityId="a", eventId="e",
+                              albumId="b", author="female"))
+    doc["coverId"] = PHOTO_ID
+    doc["logs"][0].update(activityId="", date="", albumId="b", eventId="e", author="female")
+    return doc
 
 
 class ApiTest(unittest.TestCase):
@@ -284,6 +318,228 @@ class ApiTest(unittest.TestCase):
         cli("revoke", "demo")
         self.assertEqual(request(issued)[0], 401)
         self.assertTrue(cli("history").startswith("0\t"))
+        self.assertIn("No changes", cli("migrate", "--dry-run"))
+        self.assertIn("complete", cli("migrate"))
+        self.assertIn("Already", cli("migrate"))
+        self.assertEqual(cli("cleanup"), "0")
+
+    def test_upgrade_dry_run_and_legacy_projection(self):
+        for query in (NEW_QUERY, MEDIA_QUERY, THUMB_QUERY, AUDIT_QUERY):
+            self.assertEqual(request(self.one, **query)[0], 426)
+        self.assertEqual(put(self.one, 0, example())[0], 200)
+        self.assertTrue(manage.migrate(dry_run=True))
+        with app.database() as db:
+            self.assertFalse(memories.enabled(db))
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='audit'").fetchone())
+            self.assertEqual(app.read_snapshot(db, 1), example())
+        data = {**example(), "mbti": {"male": "INTJ", "female": "INFP"}}
+        self.assertEqual(put(self.one, 1, data, **MBTI_QUERY)[0], 200)
+        self.assertTrue(manage.migrate())
+        manage.initialize()
+        self.assertFalse(manage.migrate())
+        self.assertEqual(put(self.one, 2, example())[0], 426)
+        self.assertEqual(put(self.one, 2, data, **MBTI_QUERY)[0], 426)
+        self.assertEqual(request(self.one, **MBTI_QUERY)[1]["data"], data)
+        self.assertEqual(request(self.one)[1]["data"], example())
+        doc = request(self.one, **NEW_QUERY)[1]["data"]
+        self.assertEqual(doc, memories.convert(copy.deepcopy(data)))
+        self.assertEqual(doc["logs"][0]["author"], "male")
+        self.assertEqual(request(self.two, HTTP_IF_NONE_MATCH='"2"', **NEW_QUERY)[0], 304)
+        rows = request(self.one, **AUDIT_QUERY)[1]["items"]
+        self.assertEqual(len(rows), 6)
+        self.assertEqual({row["actor"] for row in rows}, {"male"})
+        self.assertEqual({row["kind"] for row in rows}, {"MBTI", "纪念日", "活动", "日记", "经期", "两人资料"})
+        self.assertTrue(all(row["at"].endswith("Z") and row["action"] == "新增" for row in rows))
+        self.assertEqual(manage.restore(1, 2), 3)
+        self.assertEqual(request(self.two, **NEW_QUERY)[1]["data"], memories.convert(example()))
+        self.assertEqual(request(self.one, **AUDIT_QUERY)[1]["items"][0]["actor"], "unknown")
+
+    def test_no_legacy_writer_can_cross_migration(self):
+        raw = app.encode({"revision": 0, "data": example()}).encode()
+
+        class Upload(io.BytesIO):
+            def read(self, n):
+                manage.migrate()
+                return super().read(n)
+
+        self.assertEqual(request(self.one, "PUT", value=raw, **{"wsgi.input": Upload(raw)})[0], 426)
+        self.assertEqual(request(self.one, **NEW_QUERY)[1]["revision"], 0)
+
+    def test_historical_baseline_and_rollback(self):
+        with patch.object(app, "KEEP_REVISIONS", 2):
+            self.assertEqual(put(self.one, 0, example())[0], 200)
+            doc = example()
+            doc["logs"][0]["diary"] = "只存在记录中"
+            self.assertEqual(put(self.one, 1, doc)[0], 200)
+        with app.database() as db:
+            db.execute("UPDATE snapshots SET created_at='2025-01-02 01:02:03' WHERE revision=1")
+            db.execute("UPDATE snapshots SET document='{}' WHERE revision=2")
+        with self.assertRaises(ValueError):
+            manage.migrate()
+        with app.database() as db:
+            self.assertFalse(memories.enabled(db))
+            self.assertEqual(app.read_snapshot(db, 1), example())
+            db.execute("UPDATE snapshots SET document=? WHERE revision=2", (app.encode(doc),))
+        self.assertTrue(manage.migrate())
+        rows = request(self.one, **AUDIT_QUERY)[1]["items"]
+        self.assertEqual((rows[0]["kind"], rows[0]["action"]), ("日记", "修改"))
+        self.assertEqual(len(rows), 6)
+        for row in rows[1:]:
+            self.assertEqual((row["action"], row["at"]), ("历史导入", "2025-01-02T01:02:03Z"))
+        self.assertNotIn("只存在记录中", str(rows))
+
+    def test_new_routes_require_active_device(self):
+        manage.migrate()
+        manage.revoke("windows")
+        for query in (NEW_QUERY, MEDIA_QUERY, THUMB_QUERY, AUDIT_QUERY):
+            for method in ("GET", "PUT"):
+                self.assertEqual(request(self.one, method, **query)[0], 401)
+                self.assertEqual(request(None, method, **query)[0], 401)
+        for query in ("media=" + PHOTO_ID.upper(), "media=abc", "thumb=../invalid", "audit=-1",
+                      "audit=00", "audit=9999999999999999", "features=memories&extra=1"):
+            self.assertEqual(request(self.two, QUERY_STRING=query)[0], 400)
+        self.assertEqual(request(self.two, "PUT", QUERY_STRING="audit=1")[0], 400)
+        self.assertEqual(request(self.two, "PUT", **THUMB_QUERY)[0], 405)
+        self.assertEqual(request(self.two, **NEW_QUERY)[0], 200)
+
+    def test_image_validation_retry_and_collision(self):
+        manage.migrate()
+        pair = media()
+        self.assertEqual(request(self.one, **MEDIA_QUERY)[0], 404)
+        for bad in (None, {}, {**pair, "name": "x"}, {**pair, "thumb": make_image(481)},
+                    {**pair, "image": make_image(2561)}, {**pair, "image": make_image(fmt="PNG")},
+                    {**pair, "image": base64.b64encode(b"\xff\xd8\xffinvalid\xff\xd9").decode()},
+                    {**pair, "thumb": None}, {**pair, "thumb": "bad base64"}):
+            self.assertEqual(request(self.one, "PUT", value=bad, **MEDIA_QUERY)[0], 400)
+        self.assertEqual(request(self.one, "PUT", CONTENT_LENGTH=str(app.MAX_BYTES + 1), **MEDIA_QUERY)[0], 413)
+        self.assertEqual(request(self.one, "PUT", value=pair, **MEDIA_QUERY)[:2], (200, {"ok": True}))
+        self.assertEqual(request(self.one, "PUT", value=pair, **MEDIA_QUERY)[0], 200)
+        self.assertEqual(request(self.two, "PUT", value={**pair, "thumb": make_image()}, **MEDIA_QUERY)[0], 409)
+        self.assertEqual(request(self.two, **MEDIA_QUERY)[1], {"image": pair["image"]})
+        self.assertEqual(request(self.two, **THUMB_QUERY)[1], {"image": pair["thumb"]})
+        self.assertEqual(request(self.one, **AUDIT_QUERY)[1]["items"], [])
+
+    def test_strict_memory_metadata_and_ownership(self):
+        manage.migrate()
+        data = with_photo()
+        self.assertEqual(update(self.one, 0, data)[1]["error"], "missing_media")
+        self.assertEqual(request(self.one, "PUT", value=media(), **MEDIA_QUERY)[0], 200)
+        for role in (None, "unknown", "male", "FEMALE", [], True):
+            self.assertEqual(update(self.one, 0, data, role)[0], 400)
+        self.assertEqual(put(self.one, 0, data, **NEW_QUERY)[0], 400)
+        for key in ("mbti", "photos", "albums", "coverId"):
+            self.assertEqual(update(self.one, 0, {k: v for k, v in data.items() if k != key})[0], 400)
+        for key, value in (("coverId", "none"), ("coverId", []), ("extra", 1),
+                           ("albums", []), ("events", []), ("activities", [])):
+            self.assertEqual(update(self.one, 0, {**data, key: value})[0], 400)
+        for kind, field, value in (
+            ("albums", "title", " "), ("albums", "title", "旅" * 41), ("logs", "author", "unknown"),
+            ("logs", "activityId", "none"), ("logs", "eventId", "none"), ("photos", "albumId", "none"),
+            ("photos", "date", "2026-02-29"), ("photos", "image", "raw"), ("photos", "author", "male"),
+            ("photos", "id", PHOTO_ID.upper()), ("logs", "diary", 7),
+        ):
+            invalid = copy.deepcopy(data)
+            invalid[kind][0][field] = value
+            self.assertEqual(update(self.one, 0, invalid)[0], 400)
+        self.assertEqual(request(self.one, **AUDIT_QUERY)[1]["items"], [])
+        self.assertEqual(update(self.one, 0, data)[:2], (200, {"revision": 1, "data": data}))
+        self.assertEqual(request(self.two, **NEW_QUERY)[1]["data"], data)
+        self.assertEqual(request(self.one)[1]["data"], {**example(), "logs": []})
+        self.assertEqual(request(self.two, **MBTI_QUERY)[1]["data"]["logs"], [])
+        rows = request(self.one, **AUDIT_QUERY)[1]["items"]
+        self.assertEqual({r["actor"] for r in rows}, {"female"})
+        self.assertEqual({r["kind"] for r in rows}, {"两人资料", "纪念日", "活动", "日记", "经期", "相册", "照片", "首页图片"})
+        self.assertEqual(update(self.two, 0, data)[0], 409)
+        for kind in ("logs", "photos"):
+            changed = copy.deepcopy(data)
+            changed[kind][0]["author"] = "male"
+            self.assertEqual(update(self.two, 1, changed, "male")[0], 400)
+        self.assertEqual(request(self.one, **AUDIT_QUERY)[1]["items"], rows)
+        data["logs"][0].update(diary="不写入审计", albumId="", eventId="")
+        self.assertEqual(update(self.two, 1, data, "male")[0], 200)
+        edited = request(self.two, **AUDIT_QUERY)[1]["items"]
+        self.assertEqual((edited[0]["actor"], edited[0]["action"], edited[0]["kind"]), ("male", "修改", "日记"))
+        self.assertEqual(edited[1:], rows)
+        self.assertNotIn("不写入审计", str(edited))
+        self.assertEqual(update(self.two, 2, {**data, "logs": []}, "male")[0], 200)
+        data["logs"][0]["author"] = "male"
+        self.assertEqual(update(self.two, 3, data, "male")[1]["error"], "author_immutable")
+
+    def test_history_keeps_media_until_unreferenced_and_expired(self):
+        manage.migrate()
+        self.assertEqual(request(self.one, "PUT", value=media(), **MEDIA_QUERY)[0], 200)
+        self.assertEqual(manage.cleanup(), 0)
+        data = with_photo()
+        no_photo = {**data, "photos": [], "coverId": ""}
+        with patch.object(app, "KEEP_REVISIONS", 2):
+            self.assertEqual(update(self.one, 0, data)[0], 200)
+            with app.database() as db:
+                db.execute("UPDATE media SET staged_at=datetime('now','-2 days')")
+            self.assertEqual(update(self.one, 1, no_photo)[0], 200)
+            self.assertEqual(manage.cleanup(), 0)
+            self.assertEqual(manage.restore(1, 2), 3)
+            self.assertEqual(request(self.two, **NEW_QUERY)[1]["data"], data)
+            self.assertEqual(request(self.two, **THUMB_QUERY)[0], 200)
+            self.assertEqual(update(self.one, 3, no_photo)[0], 200)
+            self.assertEqual(update(self.one, 4, no_photo)[0], 200)
+            self.assertEqual(request(self.two, **MEDIA_QUERY)[0], 404)
+            self.assertEqual(request(self.one, "PUT", value=media(), **MEDIA_QUERY)[0], 409)
+        staged = {"QUERY_STRING": "media=" + PHOTO_ID.replace("0c", "1c")}
+        self.assertEqual(request(self.one, "PUT", value=media(), **staged)[0], 200)
+        with app.database() as db:
+            db.execute("UPDATE media SET staged_at=datetime('now','-2 days')")
+        self.assertEqual(manage.cleanup(), 1)
+
+    def test_online_backup_includes_bytes_owners_audit_and_devices(self):
+        manage.migrate()
+        pair, doc = media(), with_photo()
+        self.assertEqual(request(self.one, "PUT", value=pair, **MEDIA_QUERY)[0], 200)
+        self.assertEqual(update(self.one, 0, doc)[0], 200)
+        audit = request(self.two, **AUDIT_QUERY)[1]
+        destination = self.directory / "restored"
+        destination.mkdir()
+        with app.database() as db:
+            backup = sqlite3.connect(destination / "jcp.sqlite3")
+            try:
+                db.backup(backup)
+            finally:
+                backup.close()
+        manage.revoke("android")
+        with patch.dict(os.environ, JCP_DATA_DIR=str(destination)):
+            self.assertFalse(manage.migrate())
+            self.assertEqual(request(self.two, **NEW_QUERY)[1]["data"], doc)
+            self.assertEqual(request(self.two, **MEDIA_QUERY)[1]["image"], pair["image"])
+            self.assertEqual(request(self.two, **AUDIT_QUERY)[1], audit)
+            with app.database() as db:
+                self.assertEqual(db.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
+                self.assertEqual(db.execute("SELECT count(*) FROM authors").fetchone()[0], 2)
+            manage.revoke("android")
+            self.assertEqual(request(self.two, **THUMB_QUERY)[0], 401)
+
+    def test_audit_paging_whitelist_and_privacy(self):
+        manage.migrate()
+        event = {"actor": "male", "action": "identity"}
+        for value in (None, {}, {**event, "actor": "unknown"}, {**event, "action": "edit"},
+                      {**event, "action": []}, {**event, "detail": "untrusted"}):
+            self.assertEqual(request(self.one, "PUT", value=value, **AUDIT_QUERY)[0], 400)
+        data = memories.convert(example())
+        data["events"][0]["title"] = "jcp1.fake.secret"
+        self.assertEqual(update(self.one, 0, data, "male")[0], 200)
+        for index in range(48):
+            event["action"] = ("login", "preferences", "identity", "logout")[index % 4]
+            self.assertEqual(request(self.one, "PUT", value=event, **AUDIT_QUERY)[:2], (200, {"ok": True}))
+        newest = request(self.two, **AUDIT_QUERY)[1]
+        self.assertTrue(newest["more"])
+        self.assertEqual(len(newest["items"]), 50)
+        cursor = newest["items"][-1]["id"]
+        older = request(self.two, QUERY_STRING=f"audit={cursor}")[1]
+        self.assertFalse(older["more"])
+        rows = newest["items"] + older["items"]
+        self.assertEqual([row["id"] for row in rows], list(range(53, 0, -1)))
+        for private in ("jcp1.", "下次再来", "阿蓝", "2026-03-22"):
+            self.assertNotIn(private, str(rows))
+        self.assertEqual(request(self.one, **NEW_QUERY)[1]["revision"], 1)
 
 
 if __name__ == "__main__":

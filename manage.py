@@ -9,6 +9,7 @@ import sqlite3
 import sys
 
 import app
+import memories
 
 
 def initialize():
@@ -30,10 +31,47 @@ def initialize():
             )
         """)
         # Old revision 0 eventually expires. Re-running init must not recreate it.
+        empty = memories.convert(json.loads(app.encode(app.EMPTY))) if memories.enabled(db) else app.EMPTY
         db.execute("""
             INSERT INTO snapshots(revision,document)
             SELECT 0, ? WHERE NOT EXISTS (SELECT 1 FROM snapshots)
-        """, (app.encode(app.EMPTY),))
+        """, (app.encode(empty),))
+
+
+def migrate(*, dry_run=False):
+    """Transform all retained snapshots atomically, preserving revisions/times."""
+    with app.database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if memories.enabled(db):
+            return False
+        history = db.execute("SELECT revision,created_at FROM snapshots ORDER BY revision").fetchall()
+        if not history:
+            raise ValueError("No snapshots.")
+        memories.create_tables(db)
+        previous, last = {}, None
+        for revision, stamp in history:
+            data = app.read_snapshot(db, revision)
+            app.validate(data)
+            memories.convert(data)
+            app.validate(data, expanded=True)
+            memories.record_authors(db, previous, data, "male")
+            contiguous = last is not None and revision == last + 1
+            memories.audit_changes(db, previous if contiguous else {}, data, "male",
+                                   at=stamp, imported=not contiguous)
+            db.execute("UPDATE snapshots SET document=? WHERE revision=?", (app.encode(data), revision))
+            previous, last = data, revision
+        db.execute("PRAGMA user_version=1")
+        if dry_run:
+            db.rollback()
+        return True
+
+
+def cleanup():
+    with app.database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        if not memories.enabled(db):
+            raise ValueError("Migration required.")
+        return memories.cleanup(db)
 
 
 def issue(label):
@@ -60,7 +98,13 @@ def restore(revision, expected):
         row = db.execute("SELECT document FROM snapshots WHERE revision=?", (revision,)).fetchone()
         if not row:
             raise ValueError("Revision not available.")
-        app.validate(json.loads(row[0]))
+        data = json.loads(row[0])
+        if memories.enabled(db):
+            app.validate(data, expanded=True)
+            result = app.save_memories(db, current, data, row[0], "unknown")
+            memories.record(db, memories.timestamp(), "unknown", "恢复", "历史版本", f"版本 {revision}")
+            return result
+        app.validate(data)
         return app.add_snapshot(db, current, row[0])
 
 
@@ -68,6 +112,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Initialize the database without resetting existing records")
+    migration = commands.add_parser("migrate", help="Enable albums, diaries, attribution and audit history")
+    migration.add_argument("--dry-run", action="store_true", help="Validate and roll back all changes")
+    commands.add_parser("cleanup", help="Remove unreferenced media older than one day")
     commands.add_parser("issue", help="Write a new secret to stdout ONCE").add_argument("label")
     commands.add_parser("list", help="List device names and creation times in UTC")
     commands.add_parser("revoke", help="Invalidate a device immediately").add_argument("label")
@@ -78,6 +125,14 @@ def main():
     args = parser.parse_args()
     if args.command == "init":
         initialize()
+    elif args.command == "migrate":
+        updated = migrate(dry_run=args.dry_run)
+        if not updated:
+            print("Already migrated.")
+        else:
+            print("Migration checked. No changes committed." if args.dry_run else "Migration complete.")
+    elif args.command == "cleanup":
+        print(cleanup())
     elif args.command == "issue":
         print(issue(args.label))
     elif args.command == "revoke":
@@ -98,5 +153,5 @@ if __name__ == "__main__":
         main()
     except sqlite3.IntegrityError:
         sys.exit("Device already exists. Use another label or revoke it before issuing a replacement.")
-    except (sqlite3.Error, OSError, ValueError, OverflowError):
+    except (sqlite3.Error, OSError, ValueError, OverflowError, memories.Problem):
         sys.exit("Operation failed. Check the data directory, device label and current revision.")
