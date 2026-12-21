@@ -1,0 +1,314 @@
+.plan-tabs {
+  margin-bottom: 12px;
+}
+.plan-tabs small {
+  color: inherit;
+  background: #789fc41a;
+  padding: 1px 6px;
+  border-radius: 9px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.plan-tabs .active small {
+  background: var(--wash);
+}
+.activity-tools {
+  margin-bottom: 16px;
+  gap: 6px;
+}
+.activity-tools > div,
+.activity-stats,
+.plan-parent,
+.plan-row,
+.plan-info,
+.plan-overview > span,
+.profile-fields h3,
+.couple-profile b,
+.couple-profile small {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.activity-tools > div {
+  gap: 6px;
+}
+.activity-tools button {
+  min-height: 36px;
+}
+.activity {
+  gap: 8px;
+  padding: 16px 19px 18px;
+}
+.activity .section {
+  min-height: 30px;
+}
+.activity .section button {
+  background: transparent;
+  box-shadow: none;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  color: #597fa4;
+}
+.activity .activity-main {
+  flex: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  padding: 0 0 7px;
+}
+.activity h2 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  overflow-wrap: anywhere;
+}
+.activity h2 svg {
+  color: #7198bd;
+}
+.activity small {
+  margin: 7px 0 16px;
+  gap: 6px;
+}
+.activity-stats {
+  flex-wrap: wrap;
+  margin-top: auto;
+  font-size: 13px;
+  color: #3478b7;
+  gap: 7px;
+}
+.activity-stats .times {
+  padding: 6px 9px;
+  font-size: 13px;
+}
+.activity footer {
+  gap: 9px;
+}
+.activity footer button {
+  flex: 1;
+  min-height: 41px;
+  justify-content: center;
+  font-size: 14px;
+  padding: 7px;
+  gap: 5px;
+}
+.activity footer button svg {
+  width: 17px;
+}
+.plan-list {
+  padding-block: 6px;
+}
+.plan-row {
+  padding: 16px 0;
+  gap: 16px;
+}
+.plan-row + .plan-row {
+  border-top: 1px solid var(--edge);
+}
+.plan-info {
+  flex: 1;
+  text-align: left;
+  gap: 16px;
+  padding: 0;
+}
+.plan-info .fill small {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  margin: 0;
+}
+.plan-info .fill b {
+  display: block;
+  margin: 4px 0;
+  line-height: 1.45;
+  font-size: 17px;
+}
+.plan-date {
+  flex: none;
+  display: grid;
+  place-items: center;
+  min-width: 58px;
+  height: 68px;
+  background: linear-gradient(#e0f1ff, #edf8ff);
+  border-radius: 16px;
+  color: #206abc;
+  font-size: 23px;
+  font-weight: 700;
+  line-height: 1.2;
+  padding: 8px 0;
+}
+.plan-date small {
+  color: #3c73a8;
+  font-size: 12px;
+}
+.plan-parent,
+.plan-overview > span {
+  color: #226eb4;
+  overflow-wrap: anywhere;
+}
+.plan-parent {
+  padding: 12px 15px;
+  border-radius: 14px;
+  background: var(--wash);
+}
+.plan-note {
+  white-space: pre-wrap;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  color: #3270a5;
+  margin-top: -5px;
+}
+form[data-form='logs'] .fields {
+  gap: 12px;
+}
+form[data-form='logs'] .plan-parent {
+  padding: 8px 12px;
+}
+form[data-form='logs'] textarea {
+  height: 88px;
+}
+form[data-form='logs'] footer {
+  margin-top: 12px;
+}
+@media (min-width: 800px) {
+  form[data-form='logs'] footer {
+    position: sticky;
+    bottom: 0;
+    background: white;
+    padding: 10px 0 15px;
+    margin-bottom: -12px;
+  }
+}
+@media (max-width: 370px) {
+  form[data-form='logs'] footer button {
+    padding-inline: 10px;
+    font-size: 13px;
+  }
+}
+.plan-choice:empty,
+.plan-note:empty {
+  display: none;
+}
+.plan-overview {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.plan-overview .diary {
+  margin-top: 4px;
+}
+.profile-fields h3 {
+  margin: 0 0 12px;
+  color: #256fb6;
+  gap: 6px;
+}
+.profile-fields:nth-child(2) h3 {
+  color: #b35078;
+}
+.settings-grid {
+  align-items: start;
+}
+.couple-profile {
+  width: 100%;
+  display: grid;
+  gap: 12px;
+  border-radius: 17px;
+  padding: 16px 18px;
+  background: linear-gradient(115deg, #e0f3ff 0%, #edf5ff 48%, #fff0f5 100%);
+  margin: 10px 0 7px;
+  text-align: left;
+}
+.couple-profile b {
+  font-size: 19px;
+  overflow-wrap: anywhere;
+  gap: 12px;
+}
+.couple-profile b svg {
+  fill: #f58faa;
+  color: #f58faa;
+}
+.couple-profile small {
+  justify-content: space-between;
+  color: #567797;
+}
+.person-dot {
+  max-width: 32%;
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+.mt-side small,
+.who-choices b {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+@media (hover: hover) {
+  .plan-info:hover b,
+  .couple-profile:hover b,
+  .activity-main:hover h2 {
+    color: var(--blue);
+  }
+  .couple-profile:hover {
+    box-shadow: inset 0 0 0 1px #bcdfff;
+  }
+}
+@media (max-width: 650px) {
+  .plan-tabs {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .plan-tabs button {
+    flex: 1 0 auto;
+    justify-content: center;
+    padding-inline: 4px;
+    gap: 5px;
+  }
+  .activity-tools button {
+    padding: 6px 9px;
+    font-size: 13px;
+    gap: 5px;
+  }
+  .activity-tools small {
+    font-size: 12px;
+  }
+  .activity-grid {
+    gap: 13px;
+  }
+  .activity {
+    padding: 12px 16px 16px;
+    gap: 5px;
+  }
+  .plan-info,
+  .plan-row {
+    gap: 10px;
+  }
+  .plan-date {
+    min-width: 47px;
+    height: 60px;
+    font-size: 21px;
+    border-radius: 12px;
+  }
+  .plan-info .fill b {
+    font-size: 16px;
+  }
+  .plan-row > .soft {
+    padding-inline: 11px;
+    gap: 5px;
+    font-size: 13px;
+  }
+  .plan-row > .soft svg {
+    width: 16px;
+  }
+}
+@media (max-width: 370px) {
+  .plan-row > .soft svg {
+    display: none;
+  }
+  .activity-tools button {
+    padding-inline: 5px;
+  }
+  .plan-tabs button {
+    gap: 3px;
+  }
+}

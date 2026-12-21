@@ -1,4 +1,12 @@
 import { fileSize } from './original.mjs';
+import {
+  activityButtons,
+  pendingFor,
+  planDetail,
+  planChoices,
+  planDescription,
+  syncPlanLink,
+} from './plans.mjs';
 import { call } from './bridge.mjs';
 import { iconPath, iconKey, createIconUpdater } from './mbti.mjs';
 import { picker, updatePicker, changePicker } from './mbti-ui.mjs';
@@ -6,7 +14,7 @@ import { photoLibrary, selectFiles, jpeg } from './media.mjs';
 import {
   newBook,
   entries,
-  actorName,
+  groupKey,
   identityPage,
   personPicker,
   auditRows,
@@ -22,6 +30,7 @@ import { showCloud, resolveConflict } from './cloud-ui.mjs';
 import { snapshot, isEmpty, importRecords, saveDocument } from './cloud.mjs';
 import {
   localDay,
+  personName,
   year,
   month,
   day,
@@ -135,8 +144,8 @@ async function notify() {
 }
 function accept(next) {
   state = next;
-  if (ui.book.group && ui.book.mode !== 'date') {
-    const list = { activityId: 'activities', eventId: 'events', albumId: 'albums' }[ui.book.mode];
+  if (ui.book.group && ui.book.mode !== 'month') {
+    const list = { activityId: 'activities', eventId: 'events' }[ui.book.mode];
     if (!state.data[list]?.some((r) => r.id === ui.book.group)) ui.book.group = null;
   }
   if (state.revision !== null) void cacheCover().catch(() => {});
@@ -148,7 +157,7 @@ function accept(next) {
 }
 function unlock(value) {
   const next = snapshot(value);
-  if (!next.data.albums) throw Error('请先升级私人空间并启用回忆册，再连接。');
+  if (!Array.isArray(next.data.plans)) throw Error('请先升级私人空间并启用约会计划，再连接。');
   accept({ ...state, ...next, status: 'online' });
 }
 function lock(url = '', status = 'offline') {
@@ -307,9 +316,9 @@ const submit = (label = '保存') =>
   `<button type="submit" class="primary">${icon('Check', 17)}${label}</button>`;
 const labels = {
   events: '纪念日',
-  activities: '活动',
+  activities: '活动类型',
+  plans: '约会计划',
   logs: '日记',
-  albums: '子相册',
   photos: '照片',
   upload: '上传照片',
   cycles: '经期记录',
@@ -337,7 +346,7 @@ function edit(kind, id = '', seed = {}) {
         );
       modal(
         '情侣图标',
-        picker(),
+        picker(data.profile),
         btn('mt-reset', '恢复默认', 'RefreshCw', 'plain') + submit('保存并应用'),
         kind,
       );
@@ -348,18 +357,34 @@ function edit(kind, id = '', seed = {}) {
       );
       return;
     }
-    case 'profile':
+    case 'profile': {
+      const fields = (gender, side) =>
+        `<section class="profile-fields"><h3>${icon('UserRound', 17)}${gender}</h3>${pair(
+          field(
+            '姓名',
+            'name' + side,
+            data.profile['name' + side],
+            'text',
+            'maxlength="16" placeholder="填写姓名"',
+          ),
+          field(
+            '爱称',
+            'nick' + side,
+            data.profile['nick' + side],
+            'text',
+            'maxlength="16" placeholder="选填，优先显示"',
+          ),
+        )}</section>`;
       body =
-        pair(
-          field('你的昵称', 'nameA', data.profile.nameA, 'text', 'placeholder="我" maxlength="16"'),
-          field('对方的昵称', 'nameB', data.profile.nameB, 'text', 'placeholder="你" maxlength="16"'),
-        ) +
-        dateField('在一起的日子', 'since', data.profile.since, true, ui.today) +
-        '<p>这一天算第 1 天。所有纪念日的次数都会从这天重新计算。</p>' +
+        fields('男生', 'A') +
+        fields('女生', 'B') +
+        '<small>优先显示爱称，留空时使用姓名。两台设备会同步更新。</small>' +
+        dateField('在一起的日子 · 选填', 'since', data.profile.since, false, ui.today) +
         (!data.profile.since && !data.events.some((e) => e.title === '恋爱纪念日')
-          ? check('anniversary', '同时添加每年的恋爱纪念日', true)
+          ? check('anniversary', '填写日期后添加每年的恋爱纪念日', true)
           : '');
       break;
+    }
     case 'preferences':
       body =
         check('enabled', '开启系统提醒', p.enabled) +
@@ -397,26 +422,46 @@ function edit(kind, id = '', seed = {}) {
       break;
     case 'activities':
       body =
-        titleField('想一起做什么', v.title, '例如，去一家有橘猫的猫咖') +
+        titleField('活动类型', v.title, '例如，去一家有橘猫的猫咖') +
         `<div class="field">共同兴趣值<div class="ratings">${[1, 2, 3, 4, 5].map((n) => `<button ${act('rate', n)} aria-label="${n} 分" class="${n <= (v.score || 3) ? 'lit' : ''}">${icon('Heart', 26)}</button>`).join('')}<b>${v.score || 3} 分</b></div><input type="hidden" name="score" value="${v.score || 3}"></div>` +
-        dateField('计划日期 · 选填', 'plan', v.plan) +
         companions(v.companions) +
         textarea('备注 · 选填', 'notes', v.notes, '地址、预算或想做的事…');
       break;
+    case 'plans': {
+      const parent = find('activities', v.activityId);
+      if (!parent) throw Error('请先添加活动类型。');
+      if (v.logId) return showPlan(id);
+      body =
+        `<div class="plan-parent">${icon('Heart', 19)}<b>${esc(parent.title)}</b></div>
+        <input type="hidden" name="activityId" value="${esc(parent.id)}">` +
+        dateField('计划日期', 'date', v.date || ui.today, true) +
+        companions(v.companions ?? parent.companions) +
+        textarea('这次的安排 · 选填', 'notes', v.notes, '时间、地点、想带的东西…');
+      break;
+    }
     case 'logs': {
       const parent = find('activities', v.activityId);
+      const chosen = v.planId || (id && data.plans.find((p) => p.logId === id)?.id) || '';
       body =
-        (id ? '<small>' + actorName(v.author) + ' 写下的日记</small>' : '') +
-        textarea('小日记', 'diary', v.diary, '今天有什么想记住的瞬间？') +
+        (id
+          ? '<small>' + esc(personName(data.profile, v.author)) + ' 写下的日记</small>'
+          : parent
+            ? '<div class="plan-parent">' + icon('Heart', 18) + '<b>' + esc(parent.title) + '</b></div>'
+            : '') +
+        '<div class="plan-choice">' +
+        planChoices(data, v.activityId, id, chosen) +
+        '</div>' +
+        '<small class="plan-note">' +
+        esc(planDescription(data, chosen, id)) +
+        '</small>' +
+        textarea(
+          '小日记' + (parent ? ' · 可留空' : ''),
+          'diary',
+          v.diary,
+          parent ? '可以直接保存记一次，也可以写点什么…' : '今天有什么想记住的瞬间？',
+        ) +
         tagFields(data, v) +
-        companions(v.companions ?? parent?.companions) +
-        (!id && parent?.plan
-          ? '<div class="finish-plan" data-parent="' +
-            esc(parent.id) +
-            '">' +
-            check('finish', '完成这次计划，清除计划日期', parent.plan <= ui.today) +
-            '</div>'
-          : '');
+        companions(v.companions ?? parent?.companions);
       break;
     }
     case 'photos':
@@ -425,24 +470,28 @@ function edit(kind, id = '', seed = {}) {
     case 'upload':
       body = uploadBody(data, v);
       break;
-    case 'albums':
-      body = field(
-        '子相册名称',
-        'title',
-        v.title,
-        'text',
-        'maxlength="40" required placeholder="例如，一起去过的城市"',
-      );
-      break;
   }
   modal(
-    (id ? '编辑' : kind === 'events' || kind === 'activities' ? '添加' : '') + labels[kind],
+    !id && kind === 'plans'
+      ? '计划一次'
+      : !id && kind === 'logs' && v.activityId
+        ? '记一次'
+        : (id ? '编辑' : kind === 'events' || kind === 'activities' ? '添加' : '') + labels[kind],
     body,
     (id ? btn('remove', '删除', 'Trash2', 'danger', id) : btn('close', '取消', null, 'plain')) +
       (kind === 'upload' ? submit('上传原图') : submit()),
     kind,
   );
-  dialog.querySelector('form').dataset.id = id;
+  const form = dialog.querySelector('form');
+  form.dataset.id = id;
+  if (kind === 'logs') {
+    const defaults = find('activities', v.activityId)?.companions ?? '';
+    form.dataset.originalDate = v.planId ? ui.today : v.date || '';
+    form.dataset.defaultCompanions = defaults;
+    form.dataset.originalCompanions = v.planId ? defaults : (v.companions ?? defaults);
+    form.dataset.selectedPlan = form.elements.planId?.value || '';
+    if (v.planId) form.querySelector('[type=submit]').textContent = '保存并标记已实现';
+  }
 }
 async function persist(form) {
   const f = new FormData(form),
@@ -452,19 +501,9 @@ async function persist(form) {
   const { form: kind, id } = form.dataset,
     next = structuredClone(state),
     data = next.data;
-  function checkAlbum(title) {
-    if (!title) throw Error('请填写子相册名称。');
-    if (data.albums.some((a) => a.id !== id && a.title === title))
-      throw Error('已有同名子相册，请换个名字。');
-  }
   function readTags() {
-    let albumId = val('albumId');
-    if (albumId === ':new:') {
-      const title = val('newAlbum');
-      checkAlbum(title);
-      albumId = form.dataset.newAlbumId ??= crypto.randomUUID();
-      data.albums.push({ id: albumId, title });
-    }
+    // Preserve historical album links without displaying the retired field.
+    const albumId = id ? find(kind, id).albumId : '';
     return {
       date: val('date'),
       activityId: val('activityId'),
@@ -495,7 +534,14 @@ async function persist(form) {
       break;
     case 'profile': {
       const since = val('since');
-      data.profile = { nameA: val('nameA'), nameB: val('nameB'), since };
+      data.profile = {
+        nameA: val('nameA'),
+        nameB: val('nameB'),
+        nickA: val('nickA'),
+        nickB: val('nickB'),
+        since,
+      };
+      if (!Object.values(data.profile).some(Boolean)) data.profile = {};
       const previous = state.data.profile.since;
       const existing =
         previous &&
@@ -503,11 +549,11 @@ async function persist(form) {
           (e) =>
             e.title === '恋爱纪念日' && !e.lunar && e.month === month(previous) && e.day === day(previous),
         );
-      if (existing) {
+      if (existing && since) {
         existing.month = month(since);
         existing.day = day(since);
       }
-      if (has('anniversary'))
+      if (since && has('anniversary'))
         data.events.push({
           id: r.id,
           title: '恋爱纪念日',
@@ -539,14 +585,20 @@ async function persist(form) {
       Object.assign(r, {
         title: val('title'),
         score: num('score'),
-        plan: val('plan'),
         companions: val('companions'),
         notes: val('notes'),
       });
       break;
-    case 'albums':
-      checkAlbum(val('title'));
-      r.title = val('title');
+    case 'plans':
+      Object.assign(r, {
+        activityId: val('activityId'),
+        date: val('date'),
+        companions: val('companions'),
+        notes: val('notes'),
+        logId: '',
+      });
+      if (!r.date) throw Error('请选择计划日期。');
+      if (id && find('plans', id).logId) throw Error('这份计划已经实现。');
       break;
     case 'cover':
       data.coverId = val('coverId');
@@ -563,8 +615,7 @@ async function persist(form) {
     case 'logs': {
       Object.assign(r, readTags(), { diary: val('diary'), companions: val('companions') });
       if (!r.diary && !r.activityId && !id) throw Error('请写下日记，或选择一项活动记一次。');
-      const parent = form.querySelector('.finish-plan')?.dataset.parent;
-      if (has('finish') && parent === r.activityId) data.activities.find((a) => a.id === parent).plan = '';
+      syncPlanLink(data, r, val('planId'));
       break;
     }
     default:
@@ -578,17 +629,19 @@ async function persist(form) {
   if (kind === 'activities') ui.filter = 0;
   if (!(await save(next, kind === 'preferences'))) return;
   close();
-  if (ui.section === 'logs' && !id && ['albums', 'upload', 'logs'].includes(kind)) {
+  if (ui.section === 'logs' && !id && ['upload', 'logs'].includes(kind)) {
     const type = kind === 'upload' ? 'photos' : kind;
-    if (kind === 'albums') ui.book = { ...newBook(), mode: 'albumId' };
-    else {
-      const { mode, group } = ui.book;
-      const item = kind === 'upload' ? data.photos.at(-1) : r;
-      if (group === null || item[mode] !== group) ui.book = newBook();
-      else if (ui.book.kind !== 'all') ui.book.kind = type;
-    }
+    const { mode, group } = ui.book;
+    const item = kind === 'upload' ? data.photos.at(-1) : r;
+    if (group === null || groupKey(item, mode) !== group) ui.book = newBook();
+    else if (ui.book.kind !== 'all') ui.book.kind = type;
     render();
   }
+  if (kind === 'activities' && form.dataset.createPlan && find('activities', r.id))
+    return edit('plans', '', { activityId: r.id, date: form.dataset.createPlan });
+  if (kind === 'plans') return toast(id ? '计划已修改' : '已加入待实现计划');
+  if (kind === 'logs' && val('planId') && !id && state.data.plans.some((p) => p.logId === r.id))
+    return toast('已记入日记，计划已实现');
   if (kind === 'upload') return toast('照片已加入回忆册');
   if (kind === 'cover') return toast('首页合照已更新');
   if (kind === 'mbti')
@@ -598,11 +651,19 @@ async function persist(form) {
     edit('logs', '', { activityId: r.id, date: form.dataset.createLog });
 }
 function remove(kind, id) {
-  const note = ['activities', 'events', 'albums'].includes(kind)
-    ? '关联的照片和日记会保留，只移除这个标签。'
-    : kind === 'photos' && state.data.coverId === id
-      ? '这张照片还用作首页合照，删除后会恢复默认相框。'
-      : '';
+  const planCount = kind === 'activities' ? state.data.plans.filter((p) => p.activityId === id).length : 0;
+  const note =
+    kind === 'activities'
+      ? (planCount ? '同时移除 ' + planCount + ' 份相关计划。' : '') + '关联的日记和照片会保留。'
+      : kind === 'logs' && state.data.plans.some((p) => p.logId === id)
+        ? '这条日记关联的计划会恢复为待实现。'
+        : kind === 'plans' && find(kind, id).logId
+          ? '已记录的日记仍会保留。'
+          : kind === 'events'
+            ? '关联的日记和照片会保留。'
+            : kind === 'photos' && state.data.coverId === id
+              ? '首页和加载页会恢复默认相框。'
+              : '';
   modal(
     '删除' + labels[kind],
     '<p>确定从私人空间删除这条' + labels[kind] + '吗？所有设备都会同步这次删除。' + note + '</p>',
@@ -612,13 +673,44 @@ function remove(kind, id) {
 }
 function detail(id, draw = false) {
   const a = sortedActivities(state.data).find((a) => a.id === id);
+  const queue = pendingFor(state.data, id);
   modal(
-    draw ? '这次就去…' : '约会详情',
-    `<h2>${esc(a.title)}</h2>${hearts(a.score)}<p>${esc(a.companions || '只有我们俩')} · ${showDate(a.plan, true) || '日期待定'}</p><div class="diary">${esc(a.notes)}</div>
- <div class="section"><b>一起做过 ${a.count} 次</b>${draw ? btn('draw', '换一个', 'Dices', 'link', a.id) : ''}</div>
- <div>${logList(state.data, id)}</div>`,
-    btn('activities', '编辑活动', 'Pencil', 'plain', id) + btn('add-log', '记一次', 'Plus', 'primary', id),
+    draw ? '这次就去…' : '活动类型',
+    `<div class="section"><h2>${esc(a.title)}</h2>${ib('activities', '编辑活动类型', 'Pencil', id)}</div>
+   ${hearts(a.score)}<p>${esc(a.companions || '只有我们俩')}</p>${a.notes ? '<div class="diary">' + esc(a.notes) + '</div>' : ''}
+   ${queue.length ? '<div><b>待实现 · ' + queue.length + '</b>' + queue.map((p) => row('plans', p.id, 'CalendarDays', 'blue', showDate(p.date, true), [p.companions || '只有我们俩', p.notes].filter(Boolean).join(' · '))).join('') + '</div>' : ''}
+   <div class="section"><b>一起做过 ${a.count} 次</b>${draw ? btn('draw', '换一个', 'Dices', 'link', id) : ''}</div>
+   <div>${logList(state.data, id)}</div>`,
+    activityButtons(id),
   );
+}
+function showPlan(id) {
+  const p = find('plans', id);
+  modal(
+    p.logId ? '已实现' : '约会计划',
+    planDetail(state.data, p),
+    p.logId
+      ? btn('remove', '删除计划', 'Trash2', 'danger', id) +
+          btn('read-diary', '看日记', 'BookHeart', 'primary', p.logId)
+      : btn('edit-plan', '编辑计划', 'Pencil', 'plain', id) +
+          btn('fulfill', '记一次', 'NotebookPen', 'primary', id),
+    'plans',
+  );
+}
+function pickPlan(date) {
+  const acts = sortedActivities(state.data);
+  modal(
+    '选择活动类型',
+    acts.length
+      ? '<div>' +
+          acts
+            .map((a) => row('pick-type', a.id, 'Heart', 'blue', a.title, '已记录 ' + a.count + ' 次'))
+            .join('') +
+          '</div>'
+      : '<p>先添加一个活动类型，再安排约会。</p>',
+    btn('new-plan-type', '新建类型并计划', 'Plus', 'primary'),
+  );
+  dialog.querySelector('form').dataset.date = date;
 }
 function chooseLog(date) {
   const acts = sortedActivities(state.data);
@@ -633,7 +725,7 @@ function quick(d) {
   modal(
     d ? showDate(d) + ' · 添加' : '添加到我们的小世界',
     `<div>${row(d ? 'date-event' : 'events', '', 'CalendarHeart', 'violet', '纪念日', '每年的重要日子')}
- ${row(d ? 'date-activity' : 'activities', '', 'Heart', 'blue', '约会活动', '记下想一起尝试的事')}
+ ${row(d ? 'date-activity' : 'activities', '', 'Heart', 'blue', d ? '计划一次' : '活动类型', d ? '选一个活动，安排这一天' : '记下想一起尝试的事')}
  ${row(d ? 'date-upload' : 'upload', '', 'ImagePlus', 'blue', '上传照片', '收藏两个人的照片')}
  ${!d || d <= ui.today ? row(d ? 'date-cycle' : 'cycles', '', 'Droplets', 'rose', '经期', '记录开始或结束日期') + row(d ? 'date-log' : 'choose-log', '', 'BookHeart', 'mint', '写回忆', '给一起做过的事写篇小日记') : ''}</div>`,
   );
@@ -680,7 +772,7 @@ function openPhoto(id) {
       '</div><div class="photo-meta"><b>' +
       esc(tags(data, p).join(' · ') || '其他') +
       '</b><small>' +
-      actorName(p.author) +
+      esc(personName(data.profile, p.author)) +
       ' 上传' +
       (data.coverId === id ? ' · 首页合照' : '') +
       '</small></div><div class="original-row"><div><b>正在读取照片信息…</b><small></small></div>' +
@@ -774,7 +866,7 @@ async function audit(before = 0) {
     const result = await call('cloudAudit', { before });
     if (!form.isConnected || !dialog.open) return;
     const list = form.querySelector('ol');
-    list.insertAdjacentHTML('beforeend', auditRows(result.items));
+    list.insertAdjacentHTML('beforeend', auditRows(result.items, state.data.profile));
     if (!list.childElementCount) list.textContent = '还没有操作记录。';
     if (!result.more) form.querySelector('footer').remove();
     else next.dataset.id = result.items.at(-1).id;
@@ -790,7 +882,7 @@ async function action(a, id, button) {
   const d = ui.selected;
   switch (a) {
     case 'identity':
-      return modal('本机使用者', personPicker(state.actor));
+      return modal('本机使用者', personPicker(state.actor, state.data.profile));
     case 'set-actor':
       if (state.actor === id) return close();
       busy = true;
@@ -800,7 +892,7 @@ async function action(a, id, button) {
         state = { ...state, actor: id };
         close();
         render();
-        toast('本机使用者已设为' + actorName(id));
+        toast('本机使用者已设为' + personName(state.data.profile, id));
       } catch (e) {
         throw e.message === 'UNAUTHORIZED' ? failed(e) : e;
       } finally {
@@ -822,12 +914,14 @@ async function action(a, id, button) {
       ui.book.group = a === 'book-open' ? id : null;
       render();
       return window.scrollTo(0, 0);
-    case 'albums':
-      return edit('albums', id);
     case 'upload':
     case 'new-diary': {
       const { mode, group } = ui.book;
-      return edit(a === 'upload' ? 'upload' : 'logs', '', group === null ? {} : { [mode]: group });
+      return edit(
+        a === 'upload' ? 'upload' : 'logs',
+        '',
+        group === null || mode === 'month' ? {} : { [mode]: group },
+      );
     }
     case 'date-upload':
       return edit('upload', '', { date: d });
@@ -837,18 +931,29 @@ async function action(a, id, button) {
       return savePhoto(id, button);
     case 'read-diary': {
       const entry = find('logs', id);
+      const linked = state.data.plans.find((p) => p.logId === id);
       return modal(
         '日记',
         '<div class="photo-meta"><b>' +
           esc(tags(state.data, entry).join(' · ') || '其他') +
           '</b><small>' +
-          actorName(entry.author) +
+          esc(personName(state.data.profile, entry.author)) +
           ' 写下' +
           (entry.companions ? ' · 同行 ' + esc(entry.companions) : '') +
           '</small></div>' +
           '<article class="diary diary-reader">' +
           esc(entry.diary || '一起度过的一天') +
-          '</article>',
+          '</article>' +
+          (linked
+            ? row(
+                'plans',
+                linked.id,
+                'CircleCheck',
+                'mint',
+                '已实现 · ' + showDate(linked.date, true),
+                linked.notes || '查看原计划',
+              )
+            : ''),
         btn('remove', '删除', 'Trash2', 'danger', id) + btn('logs', '编辑日记', 'Pencil', 'soft', id),
         'logs',
       );
@@ -904,8 +1009,35 @@ async function action(a, id, button) {
     case 'mt-clear':
     case 'mt-reset':
       return changePicker(button.form, a, id);
+    case 'activity-tab':
+      return go('activities', Number(id));
+    case 'plan-once':
+      return edit('plans', '', { activityId: id, date: ui.today });
+    case 'plans':
+      return showPlan(id);
+    case 'edit-plan':
+      return edit('plans', id);
+    case 'fulfill': {
+      const p = find('plans', id);
+      if (p.logId) return showPlan(id);
+      return edit('logs', '', {
+        activityId: p.activityId,
+        date: p.date > ui.today ? ui.today : p.date,
+        companions: p.companions,
+        planId: p.id,
+      });
+    }
     case 'date-activity':
-      return edit('activities', '', { plan: d });
+    case 'pick-plan':
+      return pickPlan(a === 'date-activity' ? d : ui.today);
+    case 'pick-type':
+      return edit('plans', '', { activityId: id, date: button.form.dataset.date });
+    case 'new-plan-type': {
+      const date = button.form.dataset.date;
+      edit('activities');
+      dialog.querySelector('form').dataset.createPlan = date;
+      return;
+    }
     case 'date-event':
       return edit('events', '', { month: month(d), day: day(d) });
     case 'date-cycle':
@@ -1025,7 +1157,7 @@ dialog.addEventListener('submit', async (event) => {
 });
 dialog.addEventListener('change', (event) => {
   const el = event.target;
-  if (el.name === 'coverAlbum') {
+  if (el.name === 'coverMonth') {
     const grid = el.form.querySelector('.small-grid');
     grid.innerHTML = coverGrid(state.data, el.value);
     grid.scrollTop = 0;
@@ -1040,16 +1172,37 @@ dialog.addEventListener('change', (event) => {
     }
     return;
   }
-  if (el.name === 'albumId') {
-    const add = el.value === ':new:';
-    el.form.querySelector('.album-inline').hidden = !add;
-    const input = el.form.elements.newAlbum;
-    input.required = add;
-    if (add) input.focus();
-  }
-  if (el.name === 'activityId') {
-    const finish = el.form.querySelector('.finish-plan');
-    if (finish) finish.hidden = finish.dataset.parent !== el.value;
+  if (el.form?.dataset.form === 'logs' && ['activityId', 'planId'].includes(el.name)) {
+    const form = el.form,
+      fields = form.elements,
+      data = state.data,
+      id = form.dataset.id;
+    if (el.name === 'activityId') {
+      const parent = find('activities', el.value);
+      form.querySelector('.plan-choice').innerHTML = planChoices(data, el.value, id, '');
+      const heading = form.querySelector('.plan-parent b');
+      if (heading) heading.textContent = parent?.title || '日记';
+      const previous = form.dataset.defaultCompanions;
+      const next = parent?.companions || '';
+      if (!id && form.dataset.originalCompanions === previous) form.dataset.originalCompanions = next;
+      if (!id && !form.dataset.selectedPlan && fields.companions.value === previous)
+        fields.companions.value = next;
+      form.dataset.defaultCompanions = next;
+    }
+    const chosen = fields.planId?.value || '',
+      p = chosen && find('plans', chosen);
+    form.querySelector('.plan-note').textContent = planDescription(data, chosen, id);
+    if (!form.dataset.selectedPlan) {
+      form.dataset.originalDate = fields.date.value;
+      form.dataset.originalCompanions = fields.companions.value;
+    }
+    if (!id) {
+      fields.date.value = p ? (p.date > ui.today ? ui.today : p.date) : form.dataset.originalDate;
+      fields.companions.value = p ? p.companions : form.dataset.originalCompanions;
+    }
+    form.dataset.selectedPlan = chosen;
+    form.querySelector('[type=submit]').textContent = p && !p.logId ? '保存并标记已实现' : '保存';
+    return;
   }
   if (!el.matches('form[data-form=events] select[name=month],form[data-form=events] select[name=calendar]'))
     return;

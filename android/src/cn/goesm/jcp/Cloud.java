@@ -187,7 +187,7 @@ final class Cloud {
     private JSONObject exchange(String method, JSONObject args) throws Exception {
         long rev = -1;
         byte[] body = null;
-        String query = "features=memories";
+        String query = "features=plans";
         switch (method) {
             case "cloudRead":
                 if (args.has("revision")) rev = number(args, "revision");
@@ -290,9 +290,12 @@ final class Cloud {
         if (status == 404 && ("cloudMediaGet".equals(method) || "cloudOriginalSave".equals(method)))
             throw new IOException("云端未找到这张照片。");
         if (status == 409) throw new IOException("CONFLICT");
+        if (status == 400 && "cloudRead".equals(method))
+            throw new IOException("无法读取约会计划。请核对服务地址，并确认管理员已升级私人空间服务。");
         if (status == 400 || status == 422) throw new IOException("数据未通过服务器校验，请核对记录格式。");
         if (status == 413) throw new IOException("数据过大，无法保存。");
-        if (status == 426) throw new IOException("云端接口版本不兼容，请更新私人空间服务和应用。");
+        if (status == 426)
+            throw new IOException("应用与私人空间版本不兼容。请管理员更新私人空间服务并完成数据迁移，再用新版应用连接。");
         if (status == 429) throw new IOException("请求过于频繁，请稍后重试。");
         throw new IOException("云服务器响应异常，请检查服务地址和版本。");
     }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { merge, validate, toMemories, removeRecord } from '../src/sync.mjs';
+import { merge, validate, toMemories, toPlans, removeRecord } from '../src/sync.mjs';
 
 const blank = () => ({ version: 1, profile: {}, events: [], activities: [], logs: [], cycles: [] });
 const doc = () => ({
@@ -21,6 +21,160 @@ function memories() {
   data.coverId = photoId(1);
   return data;
 }
+
+function planned() {
+  const data = memories();
+  data.activities[0].plan = '2027-02-14';
+  return toPlans(data);
+}
+function complete(data, id) {
+  data.logs.push({ ...data.logs[0], id, diary: id });
+  data.plans[0].logId = id;
+}
+
+test('升级旧约会保留姓名原文和活动备注，有日期才拆出独立计划，再次转换结果不变', () => {
+  const old = memories();
+  old.profile.nameA = ' 原来的姓名 ';
+  old.activities.push({ ...old.activities[0], id: 'b', companions: '小林', plan: '2027-02-14' });
+  const before = copy(old);
+  const upgraded = validate(toPlans(old));
+  assert.deepEqual(upgraded.profile, { ...old.profile, nickA: '', nickB: '' });
+  assert.deepEqual(upgraded.plans, [
+    { id: 'b', activityId: 'b', date: '2027-02-14', companions: '小林', notes: '', logId: '' },
+  ]);
+  assert.ok(upgraded.activities.every((a) => !Object.hasOwn(a, 'plan')));
+  assert.equal(upgraded.activities[1].notes, '周末');
+  assert.deepEqual(upgraded.photos, old.photos);
+  assert.deepEqual(upgraded.logs, old.logs);
+  assert.deepEqual(toPlans(upgraded), upgraded);
+  assert.deepEqual(toPlans(blank()).profile, {});
+  assert.equal(toPlans(doc(), 'female').logs[0].author, 'female');
+  upgraded.logs[0].diary = '改写';
+  assert.deepEqual(before, old);
+});
+
+test('计划必须引用存在的活动，完成日记必须唯一且属于同一活动，拒绝旧版字段混入新版', () => {
+  const data = planned();
+  data.plans[0].logId = 'l';
+  data.activities.push({ ...data.activities[0], id: 'b' });
+  data.plans.push({ ...data.plans[0], id: 'p2', logId: '' });
+  validate(data);
+  for (const change of [
+    (d) => delete d.profile.nickB,
+    (d) => (d.profile.nickA = false),
+    (d) => (d.activities[0].plan = ''),
+    (d) => delete d.plans,
+    (d) => delete d.albums,
+    (d) => (d.plans[0].logId = 'missing'),
+    (d) => (d.plans[0].activityId = 'b'),
+    (d) => (d.plans[1].activityId = 'missing'),
+    (d) => (d.plans[1].logId = 'l'),
+    (d) => (d.plans[1].id = 'a'),
+    (d) => (d.plans[0].date = ''),
+    (d) => (d.plans[0].date = '2027-02-29'),
+    (d) => (d.plans[0].companions = 0),
+    (d) => (d.plans[0].notes = null),
+    (d) => (d.plans[0].unexpected = 'private'),
+  ]) {
+    const bad = copy(data);
+    change(bad);
+    assert.throws(() => validate(bad));
+    assert.throws(() => toPlans(bad));
+  }
+});
+
+test('删除计划保留日记，删除完成日记恢复待实现状态，删除活动同时删除计划并保留回忆', () => {
+  const base = planned();
+  base.plans[0].logId = 'l';
+  const noPlan = validate(removeRecord(copy(base), 'plans', 'a'));
+  assert.deepEqual(noPlan.logs, base.logs);
+  assert.equal(noPlan.activities.length, 1);
+  assert.deepEqual(noPlan.plans, []);
+  const noLog = validate(removeRecord(copy(base), 'logs', 'l'));
+  assert.equal(noLog.plans[0].logId, '');
+  const noActivity = validate(removeRecord(copy(base), 'activities', 'a'));
+  assert.deepEqual(noActivity.plans, []);
+  assert.equal(noActivity.photos[0].activityId, '');
+  assert.equal(noActivity.logs[0].activityId, '');
+  assert.deepEqual(merge(base, noActivity, base).merged, noActivity);
+  assert.deepEqual(merge(base, base, noLog).merged, noLog);
+});
+
+test('昵称、姓名、独立计划与活动改动按字段合并，日记冲突标题显示昵称', () => {
+  const base = planned();
+  base.profile.nickB = ' 雪球 ';
+  const local = copy(base),
+    remote = copy(base);
+  local.profile.nickA = '小蓝';
+  remote.profile.nameA = '蓝蓝';
+  local.activities[0].notes = '不怕猫';
+  local.plans[0].companions = '小明';
+  remote.plans[0].notes = '提前订位';
+  remote.plans[0].logId = 'l';
+  local.logs[0].diary = '很开心';
+  remote.logs[0].diary = '今天很开心';
+  const result = merge(base, local, remote);
+  assert.equal(result.unresolved, 1);
+  const conflict = result.changes.find((c) => c.source === 'conflict');
+  assert.match(conflict.title, /雪球/);
+  const { merged } = merge(base, local, remote, { [conflict.id]: 'remote' });
+  assert.equal(merged.profile.nickA, '小蓝');
+  assert.equal(merged.profile.nameA, '蓝蓝');
+  assert.deepEqual(merged.activities, local.activities);
+  assert.deepEqual(merged.plans, [{ ...remote.plans[0], companions: '小明' }]);
+  assert.deepEqual(merged.logs, remote.logs);
+  assert.deepEqual(merge(base, base, base).changes, []);
+});
+
+test('同一计划双端分别记一次时中止合并，两个计划不能抢用同一篇日记', () => {
+  const base = planned(),
+    local = planned(),
+    remote = planned();
+  complete(local, 'new-local');
+  complete(remote, 'new-remote');
+  assert.throws(() => merge(base, local, remote), /重复计数/);
+  assert.throws(() => merge(base, local, removeRecord(planned(), 'plans', 'a')), /被删除/);
+  assert.throws(() => merge(base, removeRecord(planned(), 'activities', 'a'), remote), /被删除/);
+  const same = merge(base, local, copy(local));
+  assert.equal(same.unresolved, 0);
+  assert.deepEqual(same.merged, local);
+  const a = planned(),
+    b = planned();
+  a.plans[0].logId = 'l';
+  b.plans.push({ ...b.plans[0], id: 'other', logId: 'l' });
+  assert.throws(() => merge(base, a, b), /关联已变化/);
+  assert.throws(() => merge(base, a, removeRecord(planned(), 'logs', 'l')), /关联已变化/);
+});
+
+test('保留冲突日记或所属活动时保留已完成关联，选择删除日记时恢复待实现', () => {
+  const base = planned();
+  base.plans[0].logId = 'l';
+  for (const [kind, id] of [
+    ['logs', 'l'],
+    ['activities', 'a'],
+  ]) {
+    const local = removeRecord(copy(base), kind, id),
+      remote = copy(base);
+    if (kind === 'logs') remote.logs[0].diary = '加一行';
+    else remote.activities[0].title = '新猫咖';
+    const result = merge(base, local, remote);
+    assert.equal(result.unresolved, 1);
+    const conflict = result.changes.find((c) => c.source === 'conflict');
+    assert.deepEqual(merge(base, local, remote, { [conflict.id]: 'remote' }).merged, remote);
+    assert.deepEqual(merge(base, local, remote, { [conflict.id]: 'local' }).merged, local);
+  }
+});
+
+test('混合旧快照和新版计划时迁移后合并，基准已含计划时拒绝降级', () => {
+  const base = memories();
+  base.activities[0].plan = '2027-02-14';
+  const local = copy(base),
+    remote = toPlans(base);
+  local.activities[0].plan = '2027-03-14';
+  remote.plans[0].notes = '约好早上去';
+  assert.deepEqual(merge(base, local, remote).merged.plans, [{ ...remote.plans[0], date: '2027-03-14' }]);
+  assert.throws(() => merge(remote, remote, base), /计划数据缺失/);
+});
 
 test('旧日记迁移补全标签与记录人，不修改源数据或重写已有记录人', () => {
   const before = doc();

@@ -11,8 +11,62 @@ import {
   sortedActivities,
   previousMonth,
   updateInfo,
+  personName,
 } from '../src/model.mjs';
 const festival = { title: '七夕', month: 7, day: 7, lunar: true, remind: true };
+test('使用者显示优先昵称、姓名、默认称呼，去掉首尾空白并保留原文供界面转义', () => {
+  const profile = { nameA: '  男生姓名  ', nameB: '\t女方姓名 ', nickA: ' <小蓝&雪> ', nickB: '  ' };
+  assert.equal(personName(profile, 'male'), '<小蓝&雪>');
+  assert.equal(personName(profile, 'female'), '女方姓名');
+  assert.equal(personName({ ...profile, nickA: '' }, 'male'), '男生姓名');
+  assert.equal(personName({}, 'male'), '男生');
+  assert.equal(personName(undefined, 'female'), '女生');
+  assert.equal(personName(profile, 'unknown'), '未知使用者');
+});
+
+test('同一活动可有多个独立计划，完成后仅按日记日期展示并取消计划提醒', () => {
+  const { data, prefs } = fresh();
+  const today = '2027-01-03';
+  data.activities = [{ id: 'a', title: '猫咖', score: 5 }];
+  const plan = { activityId: 'a', date: today, companions: '小明', notes: '带零食', logId: '' };
+  data.plans = [
+    { ...plan, id: 'p1' },
+    { ...plan, id: 'p2', date: '2027-01-04', logId: 'l' },
+    { ...plan, id: 'p3', date: '2027-01-06' },
+  ];
+  data.logs = [{ id: 'l', activityId: 'a', date: '2027-01-05' }];
+  const map = monthMap(data, prefs, today, '2027-01-06');
+  assert.deepEqual(map.get(today), [{ ...data.plans[0], title: '猫咖', type: 'plans' }]);
+  assert.equal(map.has('2027-01-04'), false);
+  assert.equal(map.get('2027-01-05')[0].type, 'logs');
+  assert.equal(map.get('2027-01-06')[0].id, 'p3');
+  assert.equal(sortedActivities(data)[0].count, 1);
+  const visible = schedule(data, { ...prefs, enabled: true, discreet: false }, today);
+  assert.deepEqual(
+    visible.days.map((d) => d.date),
+    [today, '2027-01-06'],
+  );
+  assert.ok(visible.days.every((d) => d.body.includes('猫咖')));
+  const discreet = schedule(data, { ...prefs, enabled: true }, today);
+  assert.doesNotMatch(JSON.stringify(discreet), /猫咖|小明|零食/);
+  assert.deepEqual(schedule(data, prefs, today).days, []);
+});
+
+test('同兴趣活动的排序与日期无关，旧计划仍可在日历和提醒中读取', () => {
+  const { data, prefs } = fresh();
+  data.activities = [
+    { id: 'b', title: 'B', score: 4, plan: '2027-01-01' },
+    { id: 'a', title: 'A', score: 4, plan: '' },
+  ];
+  assert.deepEqual(
+    sortedActivities(data).map((a) => a.id),
+    ['a', 'b'],
+  );
+  const old = monthMap(data, prefs, '2027-01-01', '2027-01-01').get('2027-01-01')[0];
+  assert.equal(old.type, 'plans');
+  assert.equal(old.activityId, 'b');
+  assert.equal(schedule(data, { ...prefs, enabled: true }, '2027-01-01').days.length, 1);
+});
 test('农历跨年、起点当天、第几次', () => {
   assert.equal(occurrence(festival, 2026), '2026-08-19');
   assert.equal(ordinal(festival, '2025-08-30', '2026-08-19'), 1);
@@ -96,6 +150,13 @@ test('日历只标注有日期的日记和照片，活动次数只看关联日�
   assert.equal(sortedActivities(data)[0].count, 2);
   data.logs[1].activityId = '';
   assert.equal(sortedActivities(data)[0].count, 1);
+  data.plans = [];
+  assert.equal(
+    monthMap(data, prefs, date, date)
+      .get(date)
+      .find((item) => item.id === 'r').title,
+    '照片',
+  );
 });
 
 test('正式版从 1.3.0 接续 0.0.1，忽略此前旧安装包', () => {

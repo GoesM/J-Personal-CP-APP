@@ -185,11 +185,11 @@ function cloudRequest(method, args = {}) {
     case 'cloudConnect':
     case 'cloudRead':
       if (revision !== undefined && !validRevision(revision)) throw Error('云端版本号无效。');
-      return { query: 'features=memories', revision };
+      return { query: 'features=plans', revision };
     case 'cloudWrite':
       if (!validRevision(revision)) throw Error('云端版本号无效。');
       if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('云端数据格式无效。');
-      return { query: 'features=memories', payload: { revision, data, actor } };
+      return { query: 'features=plans', payload: { revision, data, actor } };
     case 'cloudMediaPut':
       if (!validImage(image) || !validImage(thumb)) throw Error('请重新选择有效的 JPEG 照片。');
       return { query: 'media=' + id, payload: { image, thumb } };
@@ -305,9 +305,12 @@ async function exchange(config, method, args) {
     if (status === 422 && method === 'cloudOriginalPut')
       throw Error('原图无法处理，请核对照片格式和分辨率。');
     if (status === 409) throw Error('CONFLICT');
+    if (status === 400 && (method === 'cloudConnect' || method === 'cloudRead'))
+      throw Error('无法读取约会计划。请核对服务地址，并确认管理员已升级私人空间服务。');
     if (status === 400 || status === 422) throw Error('数据未通过服务器校验，请核对记录格式。');
     if (status === 413) throw Error('数据过大，无法保存。');
-    if (status === 426) throw Error('云端接口版本不兼容，请更新私人空间服务和应用。');
+    if (status === 426)
+      throw Error('应用与私人空间版本不兼容。请管理员更新私人空间服务并完成数据迁移，再用新版应用连接。');
     if (status === 429) throw Error('请求过于频繁，请稍后重试。');
     if (status !== 200) throw Error('云服务器响应异常，请检查服务地址和版本。');
     let bytes = 0;

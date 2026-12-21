@@ -1,8 +1,10 @@
-import { bookPage, actorName } from './book.mjs';
+import { activities } from './plans.mjs';
+import { bookPage } from './book.mjs';
 import { iconPath, iconKey } from './mbti.mjs';
 import {
   createElement,
   CalendarDays,
+  CalendarPlus,
   CalendarHeart,
   BookHeart,
   Heart,
@@ -41,6 +43,7 @@ import {
 } from 'lucide';
 import {
   diff,
+  personName,
   move,
   day,
   month,
@@ -57,6 +60,7 @@ import {
 } from './model.mjs';
 const icons = {
   CalendarDays,
+  CalendarPlus,
   CalendarHeart,
   BookHeart,
   Heart,
@@ -133,7 +137,7 @@ const navs = {
 };
 export const types = {
   events: ['CalendarHeart', 'violet', '纪念日'],
-  activities: ['MapPin', 'blue', '计划'],
+  plans: ['MapPin', 'blue', '计划'],
   photos: ['Camera', 'sky', '照片'],
   logs: ['BookHeart', 'mint', '回忆'],
   cycles: ['Droplets', 'rose', '经期'],
@@ -178,11 +182,9 @@ export function presetBar(data) {
   return choices ? `<div class="chips">${choices}</div>` : '';
 }
 export function hero(data, today) {
-  const { since, nameA, nameB } = data.profile;
+  const { since } = data.profile;
   const nick = (s) => esc([...(s || '')].slice(0, 6).join('') + ([...(s || '')].length > 6 ? '…' : ''));
-  const label = since
-    ? `${nick(nameA || '我')} <i>${icon('Heart', 16)}</i> ${nick(nameB || '你')}`
-    : '我们的故事';
+  const label = `${nick(personName(data.profile, 'male'))} <i>${icon('Heart', 16)}</i> ${nick(personName(data.profile, 'female'))}`;
   return `<section class="hero">${data.coverId ? `<img class="cover-art" data-media="${esc(data.coverId)}" data-full alt="首页合照">` : placeholder()}<div class="story"><button class="pair" ${act('profile')}>${label}${icon('Pencil', 14)}</button>
  ${
    since
@@ -197,18 +199,18 @@ function home(state, u) {
     c = cycleInfo(data.cycles, prefs);
   const upcoming = [
     ...ev.map((e) => ({ date: e.date, html: eventRow(e, today) })),
-    ...data.activities
-      .filter((a) => a.plan && a.plan >= today)
-      .map((a) => ({
-        date: a.plan,
+    ...data.plans
+      .filter((p) => !p.logId && p.date >= today)
+      .map((p) => ({
+        date: p.date,
         html: row(
-          'activities',
-          a.id,
+          'plans',
+          p.id,
           'MapPin',
           'blue',
-          a.title,
-          showDate(a.plan) + ' · ' + (a.companions || '两人约会'),
-          countdown(today, a.plan),
+          data.activities.find((a) => a.id === p.activityId)?.title || '约会',
+          showDate(p.date) + ' · ' + (p.companions || '两人约会'),
+          countdown(today, p.date),
         ),
       })),
   ];
@@ -233,7 +235,7 @@ function home(state, u) {
     `<div class="shortcuts">${[
       ['events', 'CalendarHeart', 'violet', '加纪念日'],
       ['cycles', 'Droplets', 'rose', '记经期'],
-      ['activities', 'Heart', 'blue', '加心愿'],
+      ['activities', 'Heart', 'blue', '加活动'],
       ['choose-log', 'NotebookPen', 'mint', '写回忆'],
     ]
       .map(([a, ic, t, l]) => `<button ${act(a)}>${badge(ic, t, 20)}${l}${icon('Plus', 16)}</button>`)
@@ -294,7 +296,7 @@ function datePanel(state, u) {
      .map((e) => {
        const [ic, t, l] = types[e.type];
        return row(
-         e.type === 'predicted' ? 'cycle-page' : e.type === 'activities' ? 'detail' : e.type,
+         e.type === 'predicted' ? 'cycle-page' : e.type === 'logs' ? 'read-diary' : e.type,
          e.id,
          ic,
          t,
@@ -304,7 +306,7 @@ function datePanel(state, u) {
      })
      .join('') || `<p>这一天还没有安排。</p>`
  }
- <div class="day-actions">${btn('date-activity', '约个活动', 'MapPin', 'soft')}${btn('date-event', '纪念日', 'Gift', 'soft')}${d <= today ? btn('date-cycle', '记经期', 'Droplets', 'soft') + btn('date-log', '写回忆', 'BookHeart', 'soft') : ''}</div></section>`;
+ <div class="day-actions">${btn('date-activity', '计划一次', 'MapPin', 'soft')}${btn('date-event', '纪念日', 'Gift', 'soft')}${d <= today ? btn('date-cycle', '记经期', 'Droplets', 'soft') + btn('date-log', '写回忆', 'BookHeart', 'soft') : ''}</div></section>`;
 }
 function calendarPage(state, u) {
   const { data, prefs } = state,
@@ -374,28 +376,6 @@ export const ideas = (limit = 3) =>
     .join('')}</div>`;
 export const hearts = (n) =>
   `<span class="hearts" aria-label="兴趣 ${n} 分">${Array.from({ length: 5 }, (_, i) => `<i class="${i < n ? 'lit' : ''}">${icon('Heart', 16)}</i>`).join('')}</span>`;
-function activities(state, u) {
-  const all = sortedActivities(state.data);
-  const list = all.filter(
-    (a) => u.filter === 0 || (u.filter === 1 && !a.count) || (u.filter === 2 && a.plan),
-  );
-  return `<div class="section tools"><div class="tabs">${['全部', '没试过', '已计划'].map((s, i) => btn('filter', s, null, u.filter === i ? 'active' : '', i)).join('')}</div>${btn('draw', '随机选', 'Dices', 'soft')}</div>
- ${
-   all.length
-     ? `<div class="helper">按共同兴趣从高到低排列 · 记录越多，蓝色越深</div><div class="activity-grid">${list
-         .map(
-           (
-             a,
-           ) => `<section class="card activity" style="--strength:${Math.round(92 - 43 * (1 - Math.exp(-a.count / 4)))}%">
- <button ${act('detail', a.id)}><span class="section"><span class="times">${a.count} 次</span>${hearts(a.score)}</span>
- <h2>${esc(a.title)}</h2><small>${icon('Users', 16)} ${esc(a.companions || '两个人')}</small>
- <small>${icon('CalendarDays', 16)} ${a.plan ? showDate(a.plan, true) : '还没定时间'}</small></button>
- <footer>${btn('activities', '编辑', 'Pencil', 'plain', a.id)}${btn('add-log', '记一次', 'Plus', 'soft', a.id)}</footer></section>`,
-         )
-         .join('')}</div>${!list.length ? empty('Heart', '没有符合条件的活动', '换个筛选条件试试') : ''}`
-     : `<section class="card">${empty('Heart', '把下次想做的事记下来', '给每个想法打 1～5 分，最想做的会排在前面。', 'activities', '新建活动')}${ideas(6)}</section>`
- }`;
-}
 export function logList(data, activityId = '') {
   let group = null;
   return data.logs
@@ -409,7 +389,7 @@ export function logList(data, activityId = '') {
       group = ym;
       return (
         title +
-        `<button class="entry" ${act('logs', l.id)}><span class="stamp">${l.date ? day(l.date) : '—'}<small>${l.date ? '周' + weekdays[weekday(l.date)] : ''}</small></span><span class="fill"><b>${esc(a?.title || '日记')}</b><small>${esc(l.companions || '只有我们俩')}</small><span class="diary">${esc(l.diary)}</span></span>${icon('Pencil', 16)}</button>`
+        `<button class="entry" ${act('read-diary', l.id)}><span class="stamp">${l.date ? day(l.date) : '—'}<small>${l.date ? '周' + weekdays[weekday(l.date)] : ''}</small></span><span class="fill"><b>${esc(a?.title || '日记')}${data.plans.some((p) => p.logId === l.id) ? ' · 计划已实现' : ''}</b><small>${esc(l.companions || '只有我们俩')}</small><span class="diary">${esc(l.diary)}</span></span>${icon('ChevronRight', 16)}</button>`
       );
     })
     .join('');
@@ -425,15 +405,22 @@ function settings(state) {
       : pair.male || pair.female
         ? (pair.male || '未选') + ' × ' + (pair.female || '未选') + ' · 默认爱心'
         : '选择两人的 MBTI · 默认爱心';
-  return `<div class="columns"><section class="card">${section('我们俩')}
- ${row('identity', '', 'UserRound', 'blue', '本机使用者', actorName(state.actor) + ' · 点击切换')}
- ${row('audit', '', 'History', 'violet', '操作日志', '查看两个人的修改记录')}
- ${row('cover', '', 'Images', 'mint', '首页合照', '从相册选择，首页和加载页同步更新')}
- ${row('profile', '', 'Heart', 'blue', profile.since ? (profile.nameA || '我') + ' 和 ' + (profile.nameB || '你') : '设置两人资料', profile.since ? showDate(profile.since, true) + ' 在一起' : '昵称与恋爱起始日')}
+  const male = personName(profile, 'male'),
+    female = personName(profile, 'female');
+  return `<div class="columns settings-grid"><section class="card">${section('我们俩')}
+  <button class="couple-profile" ${act('profile')}>
+    <small>两人资料 ${icon('Pencil', 14)}</small>
+    <b><span>${esc(male)}</span>${icon('Heart', 20)}<span>${esc(female)}</span></b>
+    <small>${profile.since ? showDate(profile.since, true) + ' 在一起' : '设置姓名、爱称和恋爱起始日'}</small>
+  </button>
+  ${row('identity', '', 'UserRound', 'blue', '本机使用者', personName(profile, state.actor) + ' · 点击切换')}
+  ${row('cover', '', 'Images', 'mint', '首页合照', '从相册选择，首页和加载页同步更新')}
  <button class="row mt-entry" ${act('mbti')}><img src="${iconPath(pair)}" alt=""><span class="fill"><b>情侣图标</b><small>${esc(description)}</small></span>${icon('ChevronRight', 16)}</button>
+ </section><section class="card">${section('管理与提醒')}
+ ${row('audit', '', 'History', 'violet', '操作日志', '查看两个人的修改记录')}
  ${row('preferences', '', 'Bell', 'violet', '每日提醒与周期设置', prefs.enabled ? prefs.time + ' · ' + (prefs.discreet ? '隐藏通知详情' : '显示通知详情') : '系统通知已关闭')}
- ${row('sync', '', 'Cloud', 'mint', '私人空间', (status === 'online' ? '已连接 · ' : '离线 · ') + url)}</section>
- <section class="card">${section('关于应用')}${row('updates', '', 'Download', 'blue', '检查更新', 'J人情侣APP · v' + APP_VERSION)}
+ ${row('sync', '', 'Cloud', 'mint', '私人空间', (status === 'online' ? '已连接 · ' : '离线 · ') + url)}
+ ${row('updates', '', 'Download', 'blue', '检查更新', 'J人情侣APP · v' + APP_VERSION)}
  <p>两人资料、MBTI、纪念日、经期、约会、回忆册和操作日志保存在自己的服务器。所有已登录的设备都可以查看和修改。</p>
  <p>本机保存使用者选择、提醒偏好、加密的登录凭据和一张加载页合照缩略图。</p></section></div>`;
 }
@@ -470,7 +457,7 @@ export function page(state, u, canImport) {
   const action = {
     home: 'add',
     calendar: ['day-add', 'events', 'cycles'][u.tab],
-    activities: 'activities',
+    activities: u.tab ? 'pick-plan' : 'activities',
   }[current];
   const main = {
     home,
@@ -487,6 +474,6 @@ export function page(state, u, canImport) {
       '',
     )}</nav><div class="side-end">${btn('sync', online ? '私人空间' : '连接中断', online ? 'CircleCheck' : 'Cloud', 'plain')}<small>J人情侣APP · ${APP_VERSION}</small></div></aside>
  <main><header><div><h1>${names[current]}</h1><time>${showDate(today, true)} · 星期${weekdays[weekday(today)]}</time></div>
- <div>${ib('sync', '私人空间', online ? 'CircleCheck' : 'Cloud')}${ib('reminder-list', '今日提醒', 'Bell')}${action ? btn(action, '添加', 'Plus', 'primary') : ''}</div></header>
+ <div>${ib('sync', '私人空间', online ? 'CircleCheck' : 'Cloud')}${ib('reminder-list', '今日提醒', 'Bell')}${action ? btn(action, current === 'activities' ? (u.tab ? '计划一次' : '新建类型') : '添加', 'Plus', 'primary') : ''}</div></header>
  ${!online ? btn('sync', '网络中断，当前显示上次读取的内容 · 重新连接', 'RefreshCw', 'cloud-banner') : canImport ? btn('sync', '发现本机旧版记录 · 查看导入选项', 'Cloud', 'cloud-banner') : ''}${main[current](state, u)}</main>`;
 }

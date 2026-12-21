@@ -19,6 +19,7 @@ let data = {
   mbti: { male: '', female: '' },
   events: [],
   activities: [],
+  plans: [],
   logs: [],
   cycles: [],
 };
@@ -76,22 +77,26 @@ module.exports = async (method, args = {}) => {
       if (module.exports.delay) await new Promise((r) => setTimeout(r, module.exports.delay));
       if (!connected) throw Error('UNAUTHORIZED');
       return args.revision === revision ? null : snapshot();
-    case 'cloudWrite':
+    case 'cloudWrite': {
       if (!connected) throw Error('UNAUTHORIZED');
       if (args.revision !== revision) throw Error('CONFLICT');
-      if (!args.data || args.data.version !== 1) throw Error('测试云端收到无效的数据结构。');
-      record(
-        args.actor || 'male',
-        '保存',
-        args.data.photos?.length > data.photos.length
-          ? '照片'
-          : args.data.logs.length > data.logs.length
-            ? '日记'
-            : '私人空间',
-      );
-      data = structuredClone({ mbti: data.mbti, albums: [], photos: [], coverId: '', ...args.data });
+      if (!['male', 'female'].includes(args.actor)) throw Error('请选择本机使用者。');
+      if (!Array.isArray(args.data?.plans)) throw Error('测试云端缺少约会计划。');
+      const { validate } = await import('../src/sync.mjs');
+      const next = validate(args.data);
+      const labels = {
+        photos: '照片',
+        logs: '日记',
+        plans: '约会计划',
+        activities: '活动类型',
+        profile: '两人资料',
+      };
+      const key = Object.keys(labels).find((k) => JSON.stringify(data[k]) !== JSON.stringify(next[k]));
+      record(args.actor, '保存', labels[key] || '私人空间');
+      data = structuredClone(next);
       revision += 1;
       return snapshot();
+    }
     default:
       throw Error('未知测试方法。');
   }

@@ -16,14 +16,37 @@ module.exports = async (win, app) => {
   const visible = (selector) => until(`!!document.querySelector(${JSON.stringify(selector)})`);
   const dismissed = () => until("!document.querySelector('dialog[open]')");
   wc.on('console-message', (e) => console.log('browser', e.message));
-  const click = async (a, id = '') => {
+  const click = async (a, id) => {
     const key = a.startsWith('@')
       ? '[data-cloud="' + a.slice(1) + '"]'
-      : '[data-action="' + a + '"]' + (id ? '[data-id="' + id + '"]' : '');
+      : '[data-action="' + a + '"]' + (id === undefined ? '' : '[data-id="' + id + '"]');
     await js(
       `(()=>{const scope=document.querySelector('dialog[open]')||document,el=scope.querySelector('${key}');if(!el)throw Error('missing ${key}');el.click()})()`,
     );
     await wait(70);
+  };
+  const values = (selector, key = 'textContent') =>
+    js(`Array.from(document.querySelectorAll(${JSON.stringify(selector)}), el => el.${key})`);
+  const ids = (selector) => values(selector, 'dataset.id');
+  const field = (name) => js(`document.querySelector('dialog[open] form').elements.${name}.value`);
+  const change = async (name, value) => {
+    await js(
+      `(()=>{const el=document.querySelector('dialog[open] form').elements.${name};
+        el.value=${JSON.stringify(value)};
+        if(el.value!==${JSON.stringify(value)})throw Error('missing option for ${name}');
+        el.dispatchEvent(new Event('change',{bubbles:true}))})()`,
+    );
+  };
+  const noAlbums = async () => {
+    assert.deepEqual(
+      await ids('[name=albumId],[name=newAlbum],[name=coverAlbum],[data-action=albums],[data-id=albumId]'),
+      [],
+    );
+  };
+  const confirmDelete = async () => {
+    await click('remove');
+    await click('confirm-remove');
+    await dismissed();
   };
   const fill = async (data, expected = '') => {
     await js(
@@ -82,8 +105,32 @@ module.exports = async (win, app) => {
     await login();
     assert.equal((await readCloud()).revision, 0);
     await shot('empty');
+    const pair = () => js("document.querySelector('.hero .pair').textContent.replace(/\\s/g,'')");
+    assert.equal(await pair(), '男生女生');
+    const names = { nameA: '林川', nameB: '许晴' };
+    const nicks = { nickA: '阿蓝', nickB: '小雪' };
     await click('profile');
-    await fill({ since: '2024-02-14', nameA: '阿蓝', nameB: '小雪' });
+    await fill({ nameA: names.nameA });
+    assert.equal(await pair(), '林川女生');
+    await click('profile');
+    await fill({ nameB: names.nameB, ...nicks });
+    assert.equal(await pair(), '阿蓝小雪');
+    assert.deepEqual((await readCloud()).data.profile, { ...names, ...nicks, since: '' });
+    assert.equal((await readCloud()).data.events.length, 0);
+    await click('profile');
+    await shot('profile');
+    await fill({ nickA: '', nickB: '' });
+    assert.equal(await pair(), '林川许晴');
+    await click('profile');
+    await fill({ since: '2024-02-14', ...nicks });
+    assert.equal((await readCloud()).data.events.filter((e) => e.title === '恋爱纪念日').length, 1);
+    await click('go', 'settings');
+    assert.deepEqual(await values('.couple-profile b span'), ['阿蓝', '小雪']);
+    await click('identity');
+    assert.deepEqual(await values('.who-choices button b'), ['阿蓝', '小雪']);
+    await visible('[data-action=set-actor][data-id=male][aria-pressed=true]');
+    await click('close');
+    await click('go', 'home');
     await click('events');
     await click('preset', '2');
     await fill({});
@@ -96,18 +143,102 @@ module.exports = async (win, app) => {
     await fill({ start: move(today, -19), end: move(today, -15) });
     for (const title of ['去猫咖', '看一场电影', '在湖边野餐']) {
       await click('activities');
+      assert.deepEqual(await ids('dialog [name=plan], dialog [name=date]'), []);
       await click('rate', title === '去猫咖' ? '5' : '4');
       await fill({
         title,
         companions: title === '在湖边野餐' ? '小雨、夏天' : '',
-        plan: title === '看一场电影' ? plan : '',
       });
     }
+    const types = (await readCloud()).data.activities;
+    assert.ok(types.every((item) => !Object.hasOwn(item, 'plan')));
+    const [cat, movie] = types;
+    await click('go', 'activities');
+    assert.equal((await ids('.activity-main'))[0], cat.id);
+    await click('plan-once', movie.id);
+    await fill({ date: plan, companions: '小雨', notes: '看完电影一起吃晚饭' });
+    await click('activity-tab', '1');
+    await click('pick-plan');
+    await click('pick-type', movie.id);
+    await fill({ date: move(today, 14), notes: '去露天影院' });
+    const [cinema, outdoor] = (await readCloud()).data.plans;
+    assert.equal(cinema.activityId, movie.id);
+    assert.equal(outdoor.activityId, movie.id);
+    await click('plans', outdoor.id);
+    await click('edit-plan');
+    await fill({ date: move(today, 12), notes: '带上野餐垫', companions: '夏天' });
+    assert.deepEqual((await readCloud()).data.plans, [
+      cinema,
+      { ...outdoor, date: move(today, 12), notes: '带上野餐垫', companions: '夏天' },
+    ]);
+    assert.deepEqual((await readCloud()).data.activities, types);
+    await click('go', 'calendar');
+    await click('date', today);
+    await click('date-activity');
+    await click('pick-type', cat.id);
+    assert.equal(await field('date'), today);
+    await shot('plan');
+    await fill({ companions: '小夏', notes: '带一袋猫条' });
+    const visit = (await readCloud()).data.plans.at(-1);
+    assert.equal(visit.activityId, cat.id);
+    await click('go', 'activities');
+    await click('activity-tab', '1');
+    assert.deepEqual(await ids('.plan-info'), [visit.id, cinema.id, outdoor.id]);
+    await shot('pending-plans');
+    await click('plans', outdoor.id);
+    await click('edit-plan');
+    await confirmDelete();
+    assert.deepEqual(await ids('.plan-info'), [visit.id, cinema.id]);
+    const checkReminder = async (expected) => {
+      await click('reminder-list');
+      assert.equal(await js("document.querySelector('dialog[open]').innerText.includes('去猫咖')"), expected);
+      await click('close');
+    };
+    await checkReminder(true);
+    await click('fulfill', visit.id);
+    assert.equal(await field('planId'), visit.id);
+    assert.equal(await field('companions'), visit.companions);
+    await fill({ diary: '它们今天都很亲人。' });
+    const fulfilled = (await readCloud()).data;
+    const entry = fulfilled.logs[0];
+    assert.equal(fulfilled.plans.find((p) => p.id === visit.id).logId, entry.id);
+    assert.deepEqual(await ids('.plan-info'), [cinema.id]);
+    await checkReminder(false);
+    await click('activity-tab', '2');
+    assert.deepEqual(await ids('.plan-info'), [visit.id]);
+    await shot('completed-plans');
+    await click('read-diary', entry.id);
+    await visible('.diary-reader');
+    await visible('dialog [data-action=plans]');
+    await confirmDelete();
+    assert.equal((await readCloud()).data.plans.find((p) => p.id === visit.id).logId, '');
+    await checkReminder(true);
+    await click('activity-tab', '0');
+    await click('add-log', movie.id);
+    assert.equal(await field('planId'), '');
+    await fill({});
+    const direct = (await readCloud()).data;
+    assert.equal(direct.logs[0].diary, '');
+    assert.equal(direct.logs[0].activityId, movie.id);
+    assert.ok(direct.plans.every((p) => !p.logId));
+    await click('go', 'logs');
+    await click('read-diary', direct.logs[0].id);
+    await confirmDelete();
+    await click('go', 'home');
     await click('choose-log');
-    await click('choose-parent');
+    await click('choose-parent', cat.id);
+    await change('planId', visit.id);
+    assert.equal(await field('companions'), visit.companions);
+    await shot('link-plan');
+    win.setContentSize(340, 692);
+    await shot('link-plan-mobile');
+    const visibleSave = await js(
+      "(()=>{const d=document.querySelector('dialog'),box=d.querySelector('[type=submit]').getBoundingClientRect();return box.bottom<=d.getBoundingClientRect().bottom&&box.top>=d.getBoundingClientRect().top})()",
+    );
+    assert.ok(visibleSave);
+    win.setContentSize(1280, 840);
     await fill({ diary: '下次再去看那只橘猫。🐈' });
     await wait(1150);
-    assert.equal((await readCloud()).data.activities.find((a) => a.title === '看一场电影').plan, plan);
     await shot('home');
     await click('go', 'calendar');
     await shot('calendar');
@@ -119,6 +250,8 @@ module.exports = async (win, app) => {
     await shot('logs');
     const first = await readCloud();
     assert.equal(first.data.logs.length, 1);
+    assert.equal(first.data.plans.find((p) => p.id === visit.id).logId, first.data.logs[0].id);
+    assert.equal(first.data.plans.find((p) => p.id === cinema.id).date, plan);
     assert.equal(first.data.events.length, 3);
     assert.equal(first.data.activities.length, 3);
     assert.equal(first.data.cycles.length, 1);
@@ -126,10 +259,11 @@ module.exports = async (win, app) => {
     await click('read-diary');
     await visible('.diary-reader');
     await click('logs');
+    assert.equal(await field('planId'), visit.id);
     // A second device changes the same field while the first is editing.
     const other = structuredClone(first);
     other.data.logs[0].diary = '另一台设备写下的日记';
-    await fakeCloud('cloudWrite', other);
+    await fakeCloud('cloudWrite', { ...other, actor: 'female' });
     const injection = '今天的日记 · <script>alert(0)</script>';
     await fill({ diary: injection }, '[data-cloud=local]');
     assert.equal(await js("document.querySelector('[data-cloud=apply]').disabled"), true);
@@ -179,6 +313,7 @@ module.exports = async (win, app) => {
     await dismissed();
     const afterDelete = await readCloud();
     assert.equal(afterDelete.data.logs.length, 0);
+    assert.equal(afterDelete.data.plans.find((p) => p.id === visit.id).logId, '');
     const loaded = new Promise((resolve) => wc.once('did-finish-load', resolve));
     wc.reload();
     await loaded;
@@ -220,11 +355,20 @@ module.exports = async (win, app) => {
     fakeCloud.error = '';
     assert.deepEqual(await readCloud(), afterDelete);
     // Simulate an upgrade. Nothing is uploaded until explicitly confirmed.
-    const legacy = { actor: 'male', data: first.data, config: { repo: 'old' } };
+    const { toPlans } = await import('../src/sync.mjs');
+    const prior = structuredClone(first.data);
+    delete prior.plans;
+    delete prior.profile.nickA;
+    delete prior.profile.nickB;
+    for (const type of prior.activities) type.plan = type.id === movie.id ? plan : '';
+    prior.albums.push({ id: 'legacy-book', title: '旧相册' });
+    prior.logs[0].albumId = 'legacy-book';
+    const legacy = { actor: 'male', data: prior, config: { repo: 'old' } };
     await js(`window.cp.invoke('save',{state:${JSON.stringify(legacy)}})`);
     await fakeCloud('cloudWrite', {
       revision: afterDelete.revision,
-      data: (await import('../src/model.mjs')).fresh().data,
+      actor: 'male',
+      data: toPlans((await import('../src/model.mjs')).fresh().data),
     });
     await reload();
     await click('sync');
@@ -232,8 +376,16 @@ module.exports = async (win, app) => {
     assert.equal((await readCloud()).data.logs.length, 0);
     await click('@confirm-import');
     await dismissed();
-    assert.deepEqual((await readCloud()).data, legacy.data);
+    const imported = (await readCloud()).data;
+    assert.deepEqual(imported, toPlans(prior));
+    assert.deepEqual(
+      imported.plans.map((p) => [p.activityId, p.date]),
+      [[movie.id, plan]],
+    );
+    assert.equal(await pair(), '林川许晴');
     assert.deepEqual(await js("window.cp.invoke('load')"), legacy);
+    await click('profile');
+    await fill(nicks);
     const imageSrc = (selector) => js(`document.querySelector('${selector}').getAttribute('src')`);
     const checkIcon = async (key) => {
       const expected = key ? 'mbti/' + key + '.svg' : 'icon.svg';
@@ -279,7 +431,7 @@ module.exports = async (win, app) => {
     await checkIcon('');
     const remote = await readCloud();
     remote.data.mbti = { male: 'ISFJ', female: 'ISFJ' };
-    await fakeCloud('cloudWrite', remote);
+    await fakeCloud('cloudWrite', { ...remote, actor: 'female' });
     await click('sync');
     await click('@refresh');
     await dismissed();
@@ -313,12 +465,21 @@ module.exports = async (win, app) => {
     await click('set-actor', 'female');
     await dismissed();
     assert.equal(await js("window.cp.invoke('load').then(s=>s.actor)"), 'female');
+    assert.match((await values('[data-action=identity]'))[0], /小雪/);
     win.setContentSize(390, 844);
     await click('cover');
     await visible('.cover-empty');
     assert.equal(await js("!!document.querySelector('[data-action=upload-cover],input[type=file]')"), false);
     await click('go', 'logs');
+    assert.deepEqual(await values('.book-modes button'), ['时间线', '月相册', '活动', '节日']);
+    await noAlbums();
+    await click('read-diary', prior.logs[0].id);
+    await click('logs');
+    await noAlbums();
+    await fill({ diary: '小橘睡在我们身边。' });
+    assert.equal((await readCloud()).data.logs[0].albumId, 'legacy-book');
     await click('new-diary');
+    await noAlbums();
     await fill({ diary: '今天遇见了刚好合适的风。' });
     const noTags = (await readCloud()).data.logs.at(-1);
     assert.equal(noTags.author, 'female');
@@ -348,12 +509,10 @@ module.exports = async (win, app) => {
     await click('upload');
     const originalHash = Buffer.from(await files(3)).toString('hex');
     assert.equal(await js("!!document.querySelector('[name=asCover]')"), false);
-    await js(
-      `const alb=document.querySelector('[name=albumId]');alb.value=':new:';alb.dispatchEvent(new Event('change',{bubbles:true}));`,
-    );
+    await noAlbums();
     await shot('upload');
     const labels = { date: today, activityId: first.data.activities[0].id, eventId: first.data.events[0].id };
-    await fill({ ...labels, newAlbum: '海岛来信' });
+    await fill(labels);
     const data = (await readCloud()).data;
     assert.equal(data.photos.length, 3);
     const cover = data.photos[0].id;
@@ -362,6 +521,7 @@ module.exports = async (win, app) => {
     assert.equal(fakeCloud.getOriginal(cover).mime, 'image/png');
     await click('photos', cover);
     await visible('[data-action=save-photo]:enabled');
+    assert.match((await values('dialog .photo-meta small'))[0], /小雪/);
     await click('save-photo');
     await until("document.querySelector('.original-row small').textContent.includes('已保存')");
     assert.equal(fakeCloud.downloaded, originalHash);
@@ -369,22 +529,22 @@ module.exports = async (win, app) => {
     await fill({});
     assert.equal((await readCloud()).data.coverId, cover);
     await until(`window.cp.invoke('load').then(s=>s.cover?.id==='${cover}')`);
-    labels.albumId = data.albums[0].id;
-    assert.deepEqual(data.photos[0], { id: cover, author: 'female', ...labels });
+    assert.deepEqual(data.photos[0], { id: cover, author: 'female', albumId: '', ...labels });
     await click('new-diary');
     await fill({ diary: '一起走到海边，看云和落日。', ...labels });
     await visible('img.ready');
     await shot('memories');
-    for (const [mode, key] of Object.entries(labels)) {
+    for (const mode of ['activityId', 'eventId']) {
       await click('book-mode', mode);
       await visible('.folder[data-id=""]');
-      await click('book-open', key);
+      await click('book-open', labels[mode]);
       assert.equal(await js("document.querySelectorAll('.snap').length"), 3);
       await visible('.journal');
       await click('book-back');
     }
-    await shot('folders');
-    await click('book-open', labels.albumId);
+    const month = today.slice(0, 7);
+    await click('book-mode', 'month');
+    await click('book-open', month);
     await click('book-kind', 'photos');
     assert.equal(await js("document.querySelectorAll('.journal').length"), 0);
     await click('photos', cover);
@@ -399,10 +559,9 @@ module.exports = async (win, app) => {
     await visible('.cover-art.ready');
     await shot('cover-home');
     await click('cover');
-    await visible('[name=coverAlbum]');
-    await js(
-      `(()=>{const el=document.querySelector('[name=coverAlbum]');el.selectedIndex=1;el.dispatchEvent(new Event('change',{bubbles:true}));})()`,
-    );
+    await visible('[name=coverMonth]');
+    await noAlbums();
+    await change('coverMonth', month);
     await visible('.small-grid .ready');
     await shot('choose-cover');
     await click('close');
@@ -418,26 +577,64 @@ module.exports = async (win, app) => {
     win.setContentSize(1280, 838);
     await click('go', 'logs');
     await shot('book');
-    await click('photos', cover);
-    await click('edit-photo');
-    await fill({ date: '', activityId: '', eventId: '', albumId: '' });
-    await click('book-mode', 'albumId');
-    await js('document.querySelector(\'.folder[data-id=""]\').click()');
+    const newest = data.photos.find((p) => p.id !== cover && p.id !== changed).id;
+    const otherDay = month + (today.endsWith('-01') ? '-02' : '-01');
+    const older = move(month + '-01', -1);
+    const previous = older.slice(0, 7);
+    const editPhoto = async (id, tags) => {
+      await click('photos', id);
+      await click('edit-photo');
+      await noAlbums();
+      await fill(tags);
+    };
+    await editPhoto(newest, { date: otherDay });
+    await editPhoto(changed, { date: older });
+    await click('book-mode', 'month');
+    assert.deepEqual(await ids('.folder'), [month, previous, '']);
+    assert.equal((await values('.folder b')).at(-1), '其他');
+    await noAlbums();
+    await until("!document.querySelector('#notice.visible')");
+    await wait(250);
+    await shot('folders');
+    win.setContentSize(340, 692);
+    await shot('month-mobile');
+    win.setContentSize(1280, 838);
+    await click('book-open', month);
+    assert.deepEqual((await ids('.snap')).sort(), [cover, newest].sort());
+    assert.equal((await values('.memory-day h3')).length, 2);
     await visible('.journal');
-    await visible('.snap');
+    await shot('month');
     await click('book-back');
-    await click('book-open', labels.albumId);
-    await click('albums');
-    await click('remove');
-    await click('confirm-remove');
-    await dismissed();
+    await click('book-open', previous);
+    assert.deepEqual(await ids('.snap'), [changed]);
+    await click('book-mode', 'all');
+    await editPhoto(cover, { date: '', activityId: '', eventId: '' });
+    await click('book-mode', 'month');
+    await click('book-open', '');
+    assert.deepEqual(await ids('.journal'), [noTags.id]);
+    assert.deepEqual(await ids('.snap'), [cover]);
+    await noAlbums();
+    await click('go', 'activities');
+    await click('plan-once', cat.id);
+    await fill({ date: move(today, 5) });
+    const beforeRemoval = (await readCloud()).data;
+    assert.equal(beforeRemoval.plans.length, 2);
+    await click('activities', cat.id);
+    await confirmDelete();
     const detached = (await readCloud()).data;
-    assert.equal(detached.albums.length, 0);
-    assert.equal(detached.photos.length, 3);
-    assert.ok(detached.photos.concat(detached.logs).every((row) => !row.albumId));
+    assert.deepEqual(detached.plans, imported.plans);
+    assert.deepEqual(detached.albums, prior.albums);
+    for (const list of ['photos', 'logs']) {
+      assert.ok(beforeRemoval[list].some((row) => row.activityId === cat.id));
+      assert.deepEqual(
+        detached[list],
+        beforeRemoval[list].map((row) => (row.activityId === cat.id ? { ...row, activityId: '' } : row)),
+      );
+    }
     await click('go', 'settings');
     await click('audit');
     await visible('.audit-list li');
+    assert.ok((await values('.audit-list .person-dot')).includes('小雪'));
     await shot('audit');
     await click('audit-more');
     assert.ok(await js("document.querySelectorAll('.audit-list li').length>6"));
@@ -449,8 +646,16 @@ module.exports = async (win, app) => {
       await js("!!document.querySelector('dialog input[type=file],dialog [data-action=upload-cover]')"),
       false,
     );
-    await shot('choose-album-cover');
-    const newest = data.photos.find((p) => p.id !== cover && p.id !== changed).id;
+    await noAlbums();
+    assert.deepEqual(await values('[name=coverMonth] option', 'value'), ['all', month, previous, '']);
+    await change('coverMonth', previous);
+    assert.deepEqual(await ids('.small-grid .snap'), [changed]);
+    await change('coverMonth', '');
+    assert.deepEqual(await ids('.small-grid .snap'), [cover]);
+    await change('coverMonth', month);
+    assert.deepEqual(await ids('.small-grid .snap'), [newest]);
+    await visible('.small-grid .ready');
+    await shot('choose-month-cover');
     await click('cover-choose', newest);
     await fill({});
     assert.equal((await readCloud()).data.coverId, newest);

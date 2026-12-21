@@ -16,6 +16,15 @@ export const between = (d, a, b) => d >= a && d <= b;
 export const daysIn = (y, m) => day(iso(y, m + 1, 0));
 export const previousMonth = (d) =>
   iso(year(d), month(d) - 1, Math.min(day(d), daysIn(year(d), month(d) - 1)));
+export function personName(profile, actor) {
+  if (actor !== 'male' && actor !== 'female') return '未知使用者';
+  const side = actor === 'male' ? 'A' : 'B';
+  for (const key of ['nick' + side, 'name' + side]) {
+    const value = profile?.[key];
+    if (typeof value === 'string' && value.trim()) return value.trim();
+  }
+  return actor === 'male' ? '男生' : '女生';
+}
 export const fresh = () => ({
   data: { version: 1, profile: {}, events: [], activities: [], logs: [], cycles: [] },
   prefs: { interval: 28, length: 5, lead: 3, enabled: false, time: '09:00', discreet: true },
@@ -83,6 +92,21 @@ export function cycleInfo(records, prefs) {
   const start = move(latest.start, interval);
   return { latest, interval, count: intervals.length, start, end: move(start, prefs.length - 1) };
 }
+// A completed plan is shown on the diary's actual date only. Old snapshots
+// still have a single optional date in each activity.
+export function legacyPlans(activities) {
+  return activities
+    .filter((a) => a.plan)
+    .map((a) => ({
+      id: a.id,
+      activityId: a.id,
+      date: a.plan,
+      companions: a.companions,
+      notes: '',
+      logId: '',
+    }));
+}
+const pendingPlans = (data) => data.plans?.filter((plan) => !plan.logId) ?? legacyPlans(data.activities);
 export function monthMap(data, prefs, from, to, today) {
   const map = new Map();
   function add(d, entry) {
@@ -91,11 +115,12 @@ export function monthMap(data, prefs, from, to, today) {
     map.get(d).push(entry);
   }
   for (const e of eventsFrom(data, from)) add(e.date, { ...e, type: 'events' });
-  for (const a of data.activities) if (a.plan) add(a.plan, { ...a, type: 'activities' });
   const titles = (items) => new Map(items.map((item) => [item.id, item.title]));
   const activities = titles(data.activities),
     events = titles(data.events),
-    albums = titles(data.albums ?? []);
+    albums = titles(data.plans ? [] : (data.albums ?? []));
+  for (const plan of pendingPlans(data))
+    add(plan.date, { ...plan, type: 'plans', title: activities.get(plan.activityId) });
   for (const type of ['logs', 'photos']) {
     for (const item of data[type] ?? []) {
       if (!item.date || !between(item.date, from, to)) continue;
@@ -123,12 +148,7 @@ export function sortedActivities(data) {
     if (log.activityId) counts.set(log.activityId, (counts.get(log.activityId) || 0) + 1);
   return data.activities
     .map((a) => ({ ...a, count: counts.get(a.id) || 0 }))
-    .sort(
-      (a, b) =>
-        b.score - a.score ||
-        (a.plan || 'z').localeCompare(b.plan || 'z') ||
-        a.title.localeCompare(b.title, 'zh'),
-    );
+    .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title, 'zh'));
 }
 export function schedule(data, prefs, today) {
   const table = new Map(),
@@ -154,7 +174,9 @@ export function schedule(data, prefs, today) {
     if (c)
       for (let d = move(c.start, -prefs.lead); d <= c.start; d = move(d, 1))
         add(d, '预计经期从 ' + showDate(c.start) + ' 开始');
-    for (const a of data.activities) if (a.plan) add(a.plan, '今天约好一起去「' + a.title + '」');
+    const activities = new Map(data.activities.map((item) => [item.id, item.title]));
+    for (const plan of pendingPlans(data))
+      add(plan.date, '今天约好一起去「' + activities.get(plan.activityId) + '」');
   }
   const days = [...table]
     .sort(([a], [b]) => a.localeCompare(b))

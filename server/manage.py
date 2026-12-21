@@ -11,6 +11,7 @@ import sys
 import app
 import memories
 import originals
+import plans
 
 
 def initialize():
@@ -33,6 +34,8 @@ def initialize():
         """)
         # Old revision 0 eventually expires. Re-running init must not recreate it.
         empty = memories.convert(json.loads(app.encode(app.EMPTY))) if memories.enabled(db) else app.EMPTY
+        if memories.schema(db) >= 3:
+            empty = plans.convert(empty)
         db.execute("""
             INSERT INTO snapshots(revision,document)
             SELECT 0, ? WHERE NOT EXISTS (SELECT 1 FROM snapshots)
@@ -59,17 +62,37 @@ def migrate_memories(db):
     db.execute("PRAGMA user_version=1")
 
 
+def migrate_plans(db):
+    # A schema change is not a user edit. Keep revision numbers, timestamps,
+    # audit, authors, media and photo_refs exactly as recorded.
+    history = db.execute("SELECT revision FROM snapshots ORDER BY revision").fetchall()
+    if not history:
+        raise ValueError("No snapshots.")
+    for (revision,) in history:
+        original = app.read_snapshot(db, revision)
+        app.validate(original, expanded=True)
+        data = plans.convert(original)
+        app.validate(data, with_plans=True)
+        if plans.project(data) != original:
+            raise ValueError("Unsafe conversion.")
+        document = app.converted_document(data, revision)
+        db.execute("UPDATE snapshots SET document=? WHERE revision=?", (document, revision))
+    db.execute("PRAGMA user_version=3")
+
+
 def migrate(*, dry_run=False):
     """Upgrade deltas in one transaction. Existing media and history stay intact."""
     with app.database() as db:
         db.execute("BEGIN IMMEDIATE")
         version = memories.schema(db)
-        if version == 2:
+        if version == 3:
             return False
         if version == 0:
             migrate_memories(db)
-        originals.create_tables(db)
-        db.execute("PRAGMA user_version=2")
+        if version < 2:
+            originals.create_tables(db)
+            db.execute("PRAGMA user_version=2")
+        migrate_plans(db)
         if dry_run:
             db.rollback()
         return True
@@ -109,7 +132,7 @@ def restore(revision, expected):
             raise ValueError("Revision not available.")
         data = json.loads(row[0])
         if memories.enabled(db):
-            app.validate(data, expanded=True)
+            app.validate(data, expanded=True, with_plans=memories.schema(db) >= 3)
             result = app.save_memories(db, current, data, row[0], "unknown")
             memories.record(db, memories.timestamp(), "unknown", "恢复", "历史版本", f"版本 {revision}")
             return result
@@ -121,7 +144,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Initialize the database without resetting existing records")
-    migration = commands.add_parser("migrate", help="Enable albums, attribution, audit history and originals")
+    migration = commands.add_parser("migrate", help="Upgrade records to the latest schema including date plans")
     migration.add_argument("--dry-run", action="store_true", help="Validate and roll back all changes")
     commands.add_parser("cleanup", help="Remove unreferenced media older than one day")
     commands.add_parser("issue", help="Write a new secret to stdout ONCE").add_argument("label")

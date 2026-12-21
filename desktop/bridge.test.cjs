@@ -140,9 +140,10 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
     /4 MiB/,
   );
   assert.equal(calls[0].headers.authorization, 'Bearer ' + token);
-  assert.equal(calls[0].url, '/jcp/v1/data?features=memories');
+  assert.equal(calls[0].url, '/jcp/v1/data?features=plans');
   status = 304;
   assert.equal(await client('cloudRead', { revision: 0 }), null);
+  assert.equal(calls[1].url, calls[0].url);
   assert.equal(calls[1].headers['if-none-match'], '"0"');
   const body = { revision: 0, data: { name: '小猫 🐈' }, actor: 'female' };
   status = 409;
@@ -159,7 +160,15 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
   await assert.rejects(client('cloudRead'), /响应异常/);
   assert.equal(calls.length, 5);
   status = 426;
-  await assert.rejects(client('cloudRead'), /更新私人空间服务/);
+  await assert.rejects(client('cloudConnect', { url: url + '/pending', code }), /完成数据迁移/);
+  assert.deepEqual(await client('cloudInfo'), { url });
+  await assert.rejects(client('cloudRead'), /完成数据迁移/);
+  await assert.rejects(client('cloudWrite', body), /完成数据迁移/);
+  status = 400;
+  await assert.rejects(client('cloudRead'), /升级私人空间服务/);
+  await assert.rejects(client('cloudWrite', body), /记录格式/);
+  assert.equal(calls.length, 10);
+  assert.ok(calls.slice(5).every((call) => call.url.endsWith('/v1/data?features=plans')));
 
   const id = '1ef58938-de4c-4473-9cd5-690bbb37a267';
   const image = '/9j/AAH/2Q==',

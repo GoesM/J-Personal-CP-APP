@@ -263,10 +263,6 @@ img[data-media].unavailable {
 .tag-block h3 {
   margin: 0;
 }
-.album-inline {
-  margin-top: 12px;
-}
-.album-inline[hidden],
 .photo-previews:empty {
   display: none;
 }

@@ -1,4 +1,5 @@
 import { isType } from './mbti.mjs';
+import { legacyPlans, personName } from './model.mjs';
 // Keep the sync document separate from local preferences, credentials and the
 // common ancestor. Reject unknown fields rather than publishing them by mistake.
 const text = (v) => typeof v === 'string';
@@ -18,12 +19,13 @@ const author = (v) => v === 'male' || v === 'female';
 const photoId = (v) => text(v) && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v);
 const memory = { date: optionalDate, activityId: tag, eventId: tag, albumId: tag, author };
 const links = { activityId: 'activities', eventId: 'events', albumId: 'albums' };
-const references = { ...links, coverId: 'photos' };
+const references = { ...links, coverId: 'photos', logId: 'logs' };
 const byStart = (a, b) => a.start.localeCompare(b.start);
 const endOf = (cycle) => cycle.end || cycle.start;
 const shape = {
   mbti: { male: isType, female: isType },
   profile: { nameA: text, nameB: text, since: optionalDate },
+  people: { nameA: text, nameB: text, nickA: text, nickB: text, since: optionalDate },
   events: {
     id: identifier,
     title,
@@ -33,6 +35,8 @@ const shape = {
     remind: flag,
   },
   activities: { id: identifier, title, score, companions: text, plan: optionalDate, notes: text },
+  ideas: { id: identifier, title, score, companions: text, notes: text },
+  plans: { id: identifier, activityId: identifier, date, companions: text, notes: text, logId: tag },
   logs: { id: identifier, activityId: identifier, date, diary: text, companions: text },
   diaries: { id: identifier, ...memory, diary: text, companions: text },
   photos: { id: photoId, ...memory },
@@ -41,6 +45,13 @@ const shape = {
 };
 const lists = ['events', 'activities', 'logs', 'cycles'];
 const memoryLists = [...lists, 'albums', 'photos'];
+const planLists = [...memoryLists, 'plans'];
+function schema(kind, memories, plans) {
+  if (kind === 'logs' && memories) return 'diaries';
+  if (kind === 'activities' && plans) return 'ideas';
+  if (kind === 'profile' && plans) return 'people';
+  return kind;
+}
 const empty = () => ({ version: 1, profile: {}, events: [], activities: [], logs: [], cycles: [] });
 const has = (value, field) => Object.prototype.hasOwnProperty.call(value, field);
 const plain = (v) =>
@@ -65,8 +76,11 @@ function checkFields(kind, row) {
 }
 export function validate(data) {
   check(plain(data));
-  const memories = has(data, 'albums');
+  const memories = has(data, 'albums'),
+    plans = has(data, 'plans');
+  check(!plans || memories);
   const keys = Object.keys(empty());
+  if (plans) keys.push('plans');
   if (memories) keys.push('mbti', 'albums', 'photos', 'coverId');
   else if (has(data, 'mbti')) keys.push('mbti');
   check(
@@ -74,13 +88,13 @@ export function validate(data) {
   );
   if (has(data, 'mbti')) checkFields('mbti', data.mbti);
   check(plain(data.profile));
-  if (Object.keys(data.profile).length) checkFields('profile', data.profile);
+  if (Object.keys(data.profile).length) checkFields(schema('profile', memories, plans), data.profile);
   const ids = {};
-  for (const kind of memories ? memoryLists : lists) {
+  for (const kind of plans ? planLists : memories ? memoryLists : lists) {
     check(Array.isArray(data[kind]));
     ids[kind] = new Set();
     for (const row of data[kind]) {
-      checkFields(memories && kind === 'logs' ? 'diaries' : kind, row);
+      checkFields(schema(kind, memories, plans), row);
       check(!ids[kind].has(row.id));
       ids[kind].add(row.id);
       if (!memories && kind === 'logs') check(ids.activities.has(row.activityId));
@@ -91,6 +105,16 @@ export function validate(data) {
     for (const [field, parent] of Object.entries(links))
       for (const kind of ['logs', 'photos'])
         for (const row of data[kind]) check(row[field] === '' || ids[parent].has(row[field]));
+  }
+  if (plans) {
+    const activities = new Map(data.logs.map((log) => [log.id, log.activityId]));
+    const claimed = new Set();
+    for (const plan of data.plans) {
+      check(ids.activities.has(plan.activityId));
+      if (!plan.logId) continue;
+      check(activities.get(plan.logId) === plan.activityId && !claimed.has(plan.logId));
+      claimed.add(plan.logId);
+    }
   }
   const ordered = [...data.cycles].sort(byStart);
   if (ordered.some((cycle, i) => i && cycle.start <= endOf(ordered[i - 1]))) {
@@ -113,12 +137,23 @@ export function toMemories(data, actor = 'male') {
   return result;
 }
 
+export function toPlans(data, actor = 'male') {
+  const result = toMemories(data, actor);
+  if (has(result, 'plans')) return result;
+  if (Object.keys(result.profile).length) Object.assign(result.profile, { nickA: '', nickB: '' });
+  result.plans = legacyPlans(result.activities);
+  for (const activity of result.activities) delete activity.plan;
+  return result;
+}
+
 // Mutate the editor's draft only. Tags never own the linked diary or photo.
 export function removeRecord(data, kind, id) {
-  check(memoryLists.includes(kind) && Array.isArray(data[kind]) && identifier(id));
+  check(planLists.includes(kind) && Array.isArray(data[kind]) && identifier(id));
   if (kind === 'activities' && !has(data, 'albums') && data.logs.some((log) => log.activityId === id))
     Object.assign(data, toMemories(data));
   data[kind] = data[kind].filter((item) => item.id !== id);
+  if (kind === 'activities' && data.plans) data.plans = data.plans.filter((plan) => plan.activityId !== id);
+  if (kind === 'logs') for (const plan of data.plans ?? []) if (plan.logId === id) plan.logId = '';
   if (kind === 'photos' && data.coverId === id) data.coverId = '';
   for (const [field, parent] of Object.entries(links)) {
     if (kind !== parent) continue;
@@ -140,8 +175,12 @@ const labels = {
   male: '男生 MBTI · 左侧',
   female: '女生 MBTI · 右侧',
   profile: '两人资料',
+  people: '两人资料',
   events: '纪念日',
   activities: '活动',
+  ideas: '活动',
+  plans: '计划',
+  logId: '完成日记',
   logs: '活动记录',
   diaries: '日记',
   albums: '子相册',
@@ -153,8 +192,10 @@ const labels = {
   eventId: '关联纪念日',
   author: '记录人',
   cycles: '经期',
-  nameA: '第一位昵称',
-  nameB: '第二位昵称',
+  nameA: '男生姓名',
+  nameB: '女生姓名',
+  nickA: '男生爱称',
+  nickB: '女生爱称',
   since: '在一起的日子',
   title: '名称',
   remind: '每日提醒',
@@ -170,8 +211,11 @@ const labels = {
 const groups = {
   mbti: [['male'], ['female']],
   profile: [['nameA'], ['nameB'], ['since']],
+  people: [['nameA'], ['nameB'], ['nickA'], ['nickB'], ['since']],
   events: [['title'], ['month', 'day', 'lunar'], ['remind']],
   activities: [['title'], ['score'], ['companions'], ['plan'], ['notes']],
+  ideas: [['title'], ['score'], ['companions'], ['notes']],
+  plans: [['activityId'], ['date'], ['companions'], ['notes'], ['logId']],
   logs: [['date'], ['diary'], ['companions']],
   diaries: [['date'], ['diary'], ['companions'], ['activityId'], ['eventId'], ['albumId'], ['author']],
   photos: [['date'], ['activityId'], ['eventId'], ['albumId'], ['author']],
@@ -179,22 +223,25 @@ const groups = {
   cover: [['coverId']],
   cycles: [['start', 'end']],
 };
-const fieldName = ([key]) => (key === 'month' ? '每年日期' : key === 'start' ? '经期日期' : labels[key]);
-const authorName = (value) => (value === 'male' ? '男生' : '女生');
-function memoryTitle(row) {
+function fieldName([key], kind) {
+  if (kind === 'plans' && key === 'date') return '计划日期';
+  return key === 'month' ? '每年日期' : key === 'start' ? '经期日期' : labels[key];
+}
+function memoryTitle(row, profile) {
   const hint = has(row, 'diary') ? row.diary.slice(0, 28) : '#' + row.id.slice(-8);
-  return [row.date || '未标日期', authorName(row.author), hint].filter(Boolean).join(' · ');
+  return [row.date || '未标日期', personName(profile, row.author), hint].filter(Boolean).join(' · ');
 }
 function fieldValue([key], row, maps) {
   if (has(references, key)) {
+    if (key === 'logId' && !row[key]) return '待实现';
     if (!row[key]) return key === 'coverId' ? '默认封面' : '未关联';
     const item = maps[references[key]].get(row[key]);
     if (!item) return '已解除关联';
-    return key === 'coverId' ? memoryTitle(item) : item.title;
+    return key === 'coverId' || key === 'logId' ? memoryTitle(item, maps.profile) : item.title;
   }
   switch (key) {
     case 'author':
-      return authorName(row.author);
+      return personName(maps.profile, row.author);
     case 'month':
       return (row.lunar ? '农历' : '公历') + row.month + '月' + row.day + '日';
     case 'start':
@@ -210,7 +257,7 @@ function fieldValue([key], row, maps) {
   }
 }
 function summary(kind, row, maps) {
-  const lines = groups[kind].map((keys) => fieldName(keys) + ' · ' + fieldValue(keys, row, maps));
+  const lines = groups[kind].map((keys) => fieldName(keys, kind) + ' · ' + fieldValue(keys, row, maps));
   if (kind === 'activities' && row.logs?.length) {
     lines.push('关联记录 ' + row.logs.length + ' 次');
     for (const log of row.logs) lines.push(summary('logs', log));
@@ -218,8 +265,8 @@ function summary(kind, row, maps) {
   return lines.join('\n');
 }
 function index(data) {
-  const maps = {};
-  for (const kind of memoryLists) {
+  const maps = { profile: data.profile };
+  for (const kind of planLists) {
     if (data[kind]) maps[kind] = new Map(data[kind].map((row) => [row.id, row]));
   }
   if (maps.albums) return maps;
@@ -257,18 +304,64 @@ function overlappingCycles(left, right) {
   return byId;
 }
 
+// A diary counts even when no plan references it. Resolving two completions
+// by choosing just one logId would still publish both diaries and count twice.
+function mergePlans(indexes, merged, row) {
+  const activities = new Map(merged.activities.map((item) => [item.id, item]));
+  const logs = new Map(merged.logs.map((item) => [item.id, item]));
+  const claimed = new Set();
+  for (const id of union(indexes[1].plans, indexes[2].plans)) {
+    const rows = indexes.map((maps) => maps.plans.get(id));
+    const [before, left, right] = rows;
+    const completed = (plan) => plan?.logId && plan.logId !== before?.logId;
+    if (completed(left) && completed(right) && left.logId !== right.logId)
+      throw Error('同一计划已在另一台设备记过一次。请刷新后核对日记，避免重复计数。');
+    if (before && ((!left && completed(right)) || (!right && completed(left))))
+      throw Error('计划在完成时被删除，请刷新后核对计划和日记。');
+
+    // A cascading deletion follows the activity choice. If an editor keeps
+    // the activity, its unchanged plans and their diary links stay intact.
+    if (before) {
+      for (const side of [1, 2])
+        if (!rows[side] && !indexes[side].activities.has(before.activityId)) rows[side] = before;
+    }
+    const original = rows.find(Boolean);
+    const activity = indexes[rows.indexOf(original)].activities.get(original.activityId);
+    const plan = row('plans', rows, activity.title + ' · ' + original.date);
+    if (!plan) continue;
+    if (!activities.has(plan.activityId)) {
+      if (!equal(plan, before)) throw Error('计划所属活动已删除，请刷新后核对再试。');
+      continue;
+    }
+    if (plan.logId) {
+      const log = logs.get(plan.logId);
+      if (!log && plan.logId === before?.logId) plan.logId = '';
+      else if (log?.activityId !== plan.activityId || claimed.has(plan.logId))
+        throw Error('计划和日记的关联已变化，请刷新后核对再试。');
+      else claimed.add(plan.logId);
+    }
+    merged.plans.push(plan);
+  }
+}
+
 // base is the revision displayed when the editor opened.
 // Every call rebuilds the same change IDs so the UI can re-run it after each
 // choice. No input is modified and no write is attempted by the review step.
 export function merge(base, local, remote, choices = {}) {
   if (base && !remote) throw Error('原有云端记录已消失，请重新加载。');
   const originals = [validate(base ?? empty()), validate(local), validate(remote ?? empty())];
+  if (base?.plans && (!local.plans || !remote.plans))
+    throw Error('计划数据缺失，请检查应用和服务器版本后重新加载。');
   // Once an editor has seen albums, a response without them is not a
   // request to delete every photo or to clear all diary metadata.
   if (base?.albums && (!local.albums || !remote.albums))
     throw Error('相册数据缺失，请检查应用和服务器版本后重新加载。');
   const memories = originals.some((item) => has(item, 'albums'));
-  const data = originals.map((item) => (memories && !item.albums ? toMemories(item) : item));
+  const plans = originals.some((item) => has(item, 'plans'));
+  const data = originals.map((item) => {
+    if (plans && !item.plans) return toPlans(item);
+    return memories && !item.albums ? toMemories(item) : item;
+  });
   const indexes = data.map(index);
   // Only the old format owned diaries through their parent activity.
   if (!memories) {
@@ -280,7 +373,7 @@ export function merge(base, local, remote, choices = {}) {
       }
     }
   }
-  const merged = memories ? toMemories(empty()) : empty(),
+  const merged = plans ? toPlans(empty()) : memories ? toMemories(empty()) : empty(),
     changes = [];
   let unresolved = 0;
   function resolve(kind, title, field, values, format) {
@@ -322,7 +415,7 @@ export function merge(base, local, remote, choices = {}) {
           if (!values[side][key] && !indexes[side][references[key]].has(values[0][key]))
             values[side][key] = values[0][key];
       }
-      const chosen = resolve(kind, title, fieldName(keys), values, (value, maps) =>
+      const chosen = resolve(kind, title, fieldName(keys, kind), values, (value, maps) =>
         fieldValue(keys, value, maps),
       );
       Object.assign(result, chosen);
@@ -330,7 +423,9 @@ export function merge(base, local, remote, choices = {}) {
     return result;
   }
   const profiles = data.map((item) => (Object.keys(item.profile).length ? item.profile : undefined));
-  merged.profile = row('profile', profiles, '我们的资料') || {};
+  if (plans && !profiles[0] && profiles[1] && profiles[2])
+    profiles[0] = { nameA: '', nameB: '', nickA: '', nickB: '', since: '' };
+  merged.profile = row(schema('profile', memories, plans), profiles, '我们的资料') || {};
   if (data.some((item) => has(item, 'mbti'))) {
     merged.mbti = row(
       'mbti',
@@ -363,9 +458,10 @@ export function merge(base, local, remote, choices = {}) {
       }
       const rows = maps.map((map) => map.get(id));
       const original = rows.find(Boolean);
-      const title = original.start || original.title || memoryTitle(original);
+      const title =
+        original.start || original.title || memoryTitle(original, data[rows.indexOf(original)].profile);
       if (memories || kind !== 'activities') {
-        const result = row(kind === 'logs' ? 'diaries' : kind, rows, title);
+        const result = row(schema(kind, memories, plans), rows, title);
         if (result) merged[kind].push(result);
         continue;
       }
@@ -404,6 +500,7 @@ export function merge(base, local, remote, choices = {}) {
         for (const item of rows) if (item[field] && !kept.has(item[field])) item[field] = '';
     }
     if (!merged.photos.some((item) => item.id === merged.coverId)) merged.coverId = '';
+    if (plans) mergePlans(indexes, merged, row);
   } else {
     // Preserve remote diary order across activities, avoiding a no-op commit.
     const order = new Map(data[2].logs.map((entry, i) => [entry.id, i]));

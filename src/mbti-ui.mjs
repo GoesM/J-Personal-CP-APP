@@ -1,13 +1,14 @@
 import { types, iconPath, iconKey } from './mbti.mjs';
-import { act } from './view.mjs';
+import { personName } from './model.mjs';
+import { act, esc } from './view.mjs';
 
-export function picker() {
+export function picker(profile) {
   return `<div class="mt-picker">
     <input type="hidden" name="male"><input type="hidden" name="female">
     <div class="mt-stage">
-      <button class="mt-side" ${act('mt-side', 'male')}><small>男生 · 左</small><b></b></button>
+      <button class="mt-side" ${act('mt-side', 'male')}><small data-person="${esc(personName(profile, 'male'))}">${esc(personName(profile, 'male'))} · 左</small><b></b></button>
       <img class="mt-preview" alt="图标预览">
-      <button class="mt-side" ${act('mt-side', 'female')}><small>女生 · 右</small><b></b></button>
+      <button class="mt-side" ${act('mt-side', 'female')}><small data-person="${esc(personName(profile, 'female'))}">${esc(personName(profile, 'female'))} · 右</small><b></b></button>
     </div>
     <div class="mt-bar">
       <b aria-live="polite"></b>
@@ -38,7 +39,7 @@ export function updatePicker(form, pair, side) {
   const preview = form.querySelector('.mt-preview');
   preview.src = iconPath(pair);
   preview.alt = iconKey(pair) ? pair.male + ' 与 ' + pair.female + ' 的情侣图标' : '默认碎冰蓝爱心';
-  const label = side === 'male' ? '男生' : '女生';
+  const label = form.querySelector(`.mt-side[data-id="${side}"] small`).dataset.person;
   form.querySelector('.mt-bar b').textContent = '选择' + label + '的 MBTI';
   const clear = form.querySelector('[data-action=mt-clear]');
   clear.disabled = !pair[side];

@@ -14,6 +14,7 @@ for (const name of ['index.html', 'style.css']) fs.copyFileSync('src/' + name, '
 fs.appendFileSync('dist/style.css', '\n' + fs.readFileSync('src/cloud.css', 'utf8'));
 fs.appendFileSync('dist/style.css', '\n' + fs.readFileSync('src/mbti.css', 'utf8'));
 fs.appendFileSync('dist/style.css', '\n' + fs.readFileSync('src/memories.css', 'utf8'));
+fs.appendFileSync('dist/style.css', '\n' + fs.readFileSync('src/plans.css', 'utf8'));
 require('esbuild').buildSync({
   entryPoints: ['src/app.mjs'],
   bundle: true,

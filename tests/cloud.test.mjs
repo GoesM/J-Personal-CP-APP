@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { saveDocument, importRecords, snapshot, isEmpty } from '../src/cloud.mjs';
-import { toMemories, removeRecord } from '../src/sync.mjs';
+import { toMemories, toPlans, removeRecord } from '../src/sync.mjs';
 import { fresh } from '../src/model.mjs';
 
 function pair() {
@@ -88,6 +88,122 @@ test('导入旧版活动时按当前身份记录日记，保留云端 MBTI 和�
   assert.ok(!Object.hasOwn(legacy.logs[0], 'author'));
   assert.deepEqual(data.logs, []);
   await assert.rejects(importRecords(assert.fail, { revision: 5, data }, legacy, 'other'));
+});
+
+test('在空计划空间导入旧记录，拆出原计划、沿用姓名并保留云端图标', async () => {
+  const legacy = pair().desired;
+  legacy.activities = [
+    { id: 'a', title: '猫咖', score: 4, notes: '周末', companions: '小林', plan: '2027-05-03' },
+  ];
+  const base = { revision: 5, data: toPlans(fresh().data) };
+  base.data.mbti = { male: 'ISTJ', female: 'ENFP' };
+  const result = await importRecords(
+    async (method, request) => {
+      assert.equal(method, 'cloudWrite');
+      return { ...request, revision: request.revision + 1 };
+    },
+    base,
+    legacy,
+    'female',
+  );
+  assert.deepEqual(result.data.plans, [
+    { id: 'a', activityId: 'a', date: '2027-05-03', companions: '小林', notes: '', logId: '' },
+  ]);
+  assert.deepEqual(result.data.profile, { ...legacy.profile, nickA: '', nickB: '' });
+  assert.deepEqual(result.data.mbti, base.data.mbti);
+  assert.equal(Object.hasOwn(result.data.activities[0], 'plan'), false);
+  assert.equal(legacy.activities[0].plan, '2027-05-03');
+});
+
+function planPair() {
+  const data = toPlans(fresh().data);
+  data.activities = [{ id: 'a', title: '猫咖', score: 4, notes: '', companions: '' }];
+  data.plans = [{ id: 'p', activityId: 'a', date: '2027-05-02', companions: '', notes: '', logId: '' }];
+  const complete = (id) => {
+    const result = structuredClone(data);
+    result.plans[0].logId = id;
+    result.logs.push({
+      id,
+      activityId: 'a',
+      eventId: '',
+      albumId: '',
+      date: '2027-05-02',
+      diary: id,
+      companions: '',
+      author: 'male',
+    });
+    return result;
+  };
+  return { base: { revision: 1, data }, local: complete('ours'), remote: complete('theirs') };
+}
+
+test('两端同时记一次时只读回最新版本，阻止重复写入，草稿及已完成日记保持原样', async () => {
+  const { base, local, remote } = planPair();
+  const calls = [];
+  await assert.rejects(
+    saveDocument(
+      async (method) => {
+        calls.push(method);
+        if (method === 'cloudRead') return { revision: 2, data: remote };
+        throw Error('CONFLICT');
+      },
+      base,
+      local,
+      assert.fail,
+    ),
+    /重复计数/,
+  );
+  assert.deepEqual(calls, ['cloudWrite', 'cloudRead']);
+  assert.deepEqual({ base, local, remote }, planPair());
+});
+
+test('计划完成后遭遇独立并发编辑，保留云端完成日记和本次修改', async () => {
+  const { base, remote } = planPair();
+  const desired = structuredClone(base.data);
+  desired.plans[0].notes = '已订好位置';
+  const saved = await saveDocument(
+    async (method, payload) => {
+      if (method === 'cloudRead') return { revision: 2, data: remote };
+      if (payload.revision === 1) throw Error('CONFLICT');
+      return { ...payload, revision: 3 };
+    },
+    base,
+    desired,
+    assert.fail,
+  );
+  assert.deepEqual(saved.data.logs, remote.logs);
+  assert.deepEqual(saved.data.plans, [{ ...remote.plans[0], notes: '已订好位置' }]);
+});
+
+test('拒绝计划数据降级，服务器未保留确认的完成关联也不能提示保存成功', async () => {
+  const { base, local } = planPair();
+  const old = toMemories(fresh().data);
+  await assert.rejects(saveDocument(assert.fail, base, old, assert.fail), /计划/);
+  await assert.rejects(
+    saveDocument(async () => ({ revision: 2, data: old }), base, local, assert.fail),
+    /计划/,
+  );
+  const missing = structuredClone(local);
+  missing.plans[0].logId = '';
+  await assert.rejects(
+    saveDocument(async () => ({ revision: 2, data: missing }), base, local, assert.fail),
+    /关联/,
+  );
+  let attempts = 0;
+  await assert.rejects(
+    saveDocument(
+      async (method) => {
+        if (method === 'cloudRead') return { revision: 2, data: old };
+        attempts++;
+        throw Error('CONFLICT');
+      },
+      base,
+      local,
+      assert.fail,
+    ),
+    /计划/,
+  );
+  assert.equal(attempts, 1);
 });
 
 test('保存时遭遇连续并发更新，以最新云端为准合并，不复活已删照片或覆盖新日记', async () => {

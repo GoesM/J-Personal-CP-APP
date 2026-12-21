@@ -30,7 +30,7 @@ class Problem(Exception):
 
 def schema(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, 1, 2):
+    if version not in (0, 1, 2, 3):
         raise Problem(503, "unsupported_schema")
     return version
 
@@ -235,7 +235,8 @@ def objects(data):
     # Summaries intentionally omit names, notes, companions, diary text,
     # cycle dates, filenames, identifiers, hashes, and image content.
     if data.get("profile"):
-        yield ("两人资料", ""), (data["profile"], "昵称和相恋日")
+        detail = "姓名、爱称和相恋日" if "plans" in data else "昵称和相恋日"
+        yield ("两人资料", ""), (data["profile"], detail)
     if any(data.get("mbti", {}).values()):
         yield ("MBTI", ""), (data["mbti"], "双方类型")
     for key, category in (("events", "纪念日"), ("activities", "活动"), ("cycles", "经期"),
@@ -248,6 +249,10 @@ def objects(data):
             else:
                 detail = "经期记录"
             yield (category, row["id"]), (row, detail)
+    if data.get("plans"):
+        titles = {item["id"]: audit_title(item["title"]) for item in data["activities"]}
+        for row in data["plans"]:
+            yield ("约会计划", row["id"]), (row, f'{row["date"]} · {titles[row["activityId"]]}')
     if data.get("coverId"):
         yield ("首页图片", ""), (data["coverId"], "首页封面")
 
@@ -256,7 +261,8 @@ def audit_changes(db, old, new, actor, *, at=None, imported=False):
     when = timestamp(at)
     left, right = dict(objects(old)), dict(objects(new))
     for key in dict.fromkeys((*left, *right)):
-        if left.get(key) == right.get(key):
+        # Renaming an activity changes its label, not each linked plan.
+        if key in left and key in right and left[key][0] == right[key][0]:
             continue
         if imported:
             action = "历史导入"
@@ -264,6 +270,14 @@ def audit_changes(db, old, new, actor, *, at=None, imported=False):
             action = "新增"
         elif key not in right:
             action = "删除"
+        elif key[0] == "约会计划":
+            before, after = left[key][0]["logId"], right[key][0]["logId"]
+            if not before and after:
+                action = "实现"
+            elif before and not after:
+                action = "撤销实现"
+            else:
+                action = "编辑"
         else:
             action = "修改"
         detail = (right.get(key) or left[key])[1]

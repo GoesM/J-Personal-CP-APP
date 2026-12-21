@@ -22,7 +22,7 @@ if [ ! -e /etc/jcp/server.crt ] && [ ! -e /etc/jcp/server.key ]; then
     -addext 'basicConstraints=critical,CA:FALSE' -addext 'keyUsage=critical,digitalSignature')
 fi
 test -s /etc/jcp/server.key && openssl x509 -in /etc/jcp/server.crt -checkend 0 -noout
-install -m 644 app.py manage.py memories.py originals.py /opt/jcp/
+install -m 644 app.py manage.py memories.py originals.py plans.py /opt/jcp/
 install -m 755 device.sh /opt/jcp/device.sh
 if [ ! -e /var/lib/jcp/jcp.sqlite3 ] && [ -f /etc/jcp/initialized ]; then
   echo "Existing database is missing. Restore it before restarting." >&2
