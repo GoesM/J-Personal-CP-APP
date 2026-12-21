@@ -16,7 +16,8 @@ demo与设计/
 *.jks
 *.keystore
 password.txt
-settings.enc
+*.enc
+Pairing/
 data/
 backups/
 profiles/
@@ -29,3 +30,11 @@ state.json
 local.properties
 .DS_Store
 Thumbs.db
+__pycache__/
+*.py[cod]
+*.sqlite*
+*.crt
+*.csr
+*.secret
+*.token
+*.db

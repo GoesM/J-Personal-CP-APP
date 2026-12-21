@@ -4,7 +4,7 @@ const { app, BrowserWindow, ipcMain, Menu, net, safeStorage, shell, Tray } = req
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { vault, github, latest, download, dueReminder } = require('./bridge.cjs');
+const { vault, cloudClient, latest, download, dueReminder } = require('./bridge.cjs');
 
 const root = path.resolve(__dirname, '..');
 const title = 'J人情侣APP';
@@ -25,7 +25,7 @@ app.setPath('userData', profile);
 app.setPath('sessionData', profile);
 app.setAppUserModelId('cn.goesm.jcp');
 
-let win, tray, store, schedule, lastDay;
+let win, tray, store, cloud, schedule, lastDay;
 let quitting = false;
 let downloading = false;
 
@@ -72,6 +72,7 @@ function fetch(url, options) {
 }
 
 async function invoke(method, args) {
+  if (uiTest && method.startsWith('cloud')) return require('../tests/fake-cloud.cjs')(method, args);
   switch (method) {
     case 'load':
       return store.read('state');
@@ -79,17 +80,14 @@ async function invoke(method, args) {
       if (!args.state || typeof args.state !== 'object') throw Error('本地数据格式无效。');
       store.write('state', args.state);
       return true;
-    case 'tokenHas':
-      return Boolean(store.read('token'));
-    case 'tokenSet':
-      if (typeof args.token !== 'string' || /[\r\n]/.test(args.token)) throw Error('令牌格式无效。');
-      store.write('token', args.token.trim() || null);
-      return true;
-    case 'github': {
-      // A first pull can validate a new token before replacing the saved one.
-      const trial = args.method === 'GET' && typeof args.token === 'string';
-      return github(fetch, args, trial ? args.token.trim() : store.read('token'));
-    }
+    case 'cloudRead':
+    case 'cloudWrite':
+    case 'cloudConnect':
+      if (testing) throw Error('测试时已禁用网络。');
+      return cloud(method, args);
+    case 'cloudForget':
+    case 'cloudInfo':
+      return cloud(method, args);
     case 'latest':
       return latest(fetch);
     case 'download':
@@ -129,14 +127,11 @@ async function smoke() {
     const probe = {message:'冰蓝测试 ' + Date.now()};
     await call('save', {state: probe});
     const saved = await call('load');
-    await call('tokenSet', {token: 'mock-token'});
-    const hasToken = await call('tokenHas');
-    await call('tokenSet', {token: ''});
-    const cleared = !(await call('tokenHas'));
+    const cleared = await call('cloudForget') && await call('cloudInfo') === null;
     if (original) await call('save', {state: original});
     return { ui: rendered(),
       platform: window.cp.platform === 'windows', saved: saved.message === probe.message,
-      token: hasToken && cleared, sandbox: typeof require === 'undefined' };
+      cloud: cleared, sandbox: typeof require === 'undefined' };
   })()`);
   console.log('JCP_SMOKE ' + JSON.stringify(result));
   if (!Object.values(result).every(Boolean)) throw Error('Windows 冒烟测试未通过。');
@@ -145,6 +140,7 @@ async function smoke() {
 async function start() {
   Menu.setApplicationMenu(null);
   store = vault(profile, safeStorage);
+  cloud = cloudClient(store);
   if (!testing) {
     try {
       lastDay = store.read('last-notification');

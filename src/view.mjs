@@ -332,7 +332,7 @@ function calendarPage(state, u) {
  <section class="card">${section('下一次预测', ib('preferences', '周期与提醒设置', 'Settings'))}
  ${c ? `<h3>${showDate(c.start)} – ${showDate(c.end)}</h3><p>${c.count ? '按最近 ' + c.count + ' 个有效间隔平均计算' : '使用设定的周期长度'}，约 ${c.interval} 天一个周期。预计日期仅供参考。</p>` : '<p>记录后，月历会区分实际日期和预期日期。</p>'}
  ${btn('preferences', '提前 ' + prefs.lead + ' 天 · ' + (prefs.enabled ? prefs.time : '通知已关闭'), 'Bell', 'soft')}
- <p>使用远程同步后，经期也会写入私有仓库和版本历史。</p></section></div>`
+ <p>经期记录保存在私人空间。所有已登录的设备都能查看。</p></section></div>`
     );
   }
   return (
@@ -401,18 +401,35 @@ export function logList(data, activityId = '') {
     .join('');
 }
 function settings(state) {
-  const { data, config, syncedAt, prefs } = state,
+  const { data, url, status, prefs } = state,
     { profile } = data;
   return `<div class="columns"><section class="card">${section('我们俩')}
  ${row('profile', '', 'Heart', 'blue', profile.since ? (profile.nameA || '我') + ' 和 ' + (profile.nameB || '你') : '设置两人资料', profile.since ? showDate(profile.since, true) + ' 在一起' : '昵称与恋爱起始日')}
  ${row('preferences', '', 'Bell', 'violet', '每日提醒与周期设置', prefs.enabled ? prefs.time + ' · ' + (prefs.discreet ? '隐藏通知详情' : '显示通知详情') : '系统通知已关闭')}
- ${row('sync', '', 'Cloud', 'mint', '与远程仓库同步', config ? config.repo + ' / ' + config.branch : '绑定 GitHub 私有仓库')}
- ${config ? `<p>${syncedAt ? '最近同步于 ' + esc(new Date(syncedAt).toLocaleString()) : '还未完成同步'}</p>` : ''}</section>
+ ${row('sync', '', 'Cloud', 'mint', '私人空间', (status === 'online' ? '已连接 · ' : '离线 · ') + url)}</section>
  <section class="card">${section('关于应用')}${row('updates', '', 'Download', 'blue', '检查更新', 'J人情侣APP · v' + APP_VERSION)}
- <p>数据保存在本机。只有主动同步并确认，才会将两人资料、经期、纪念日、活动和日记写入所绑定的私有仓库。</p>
- <p>当前设备的提醒偏好和访问令牌不会同步。</p></section></div>`;
+ <p>两人资料、纪念日、经期、约会和日记保存在自己的服务器。所有已登录的设备都可以查看和修改。</p>
+ <p>提醒偏好和加密的登录凭据仅保存在本机。</p></section></div>`;
 }
-export function page(state, u) {
+export function welcome({ url, status }, hasLegacy) {
+  const description =
+    status === 'unauthorized'
+      ? '这台设备的授权已失效。请先退出，再用新的设备码登录。'
+      : url
+        ? '暂时连不上服务器。请检查网络，或打开私人空间重新连接。'
+        : '用服务器地址和设备码登录，一起收藏纪念日、约会和小日记。';
+  return (
+    '<div class="entrance"><section><div class="snow-scene"><img src="winter.svg" alt=""></div><div class="invitation"><div class="app-sign"><img src="icon.svg" alt="">J人情侣</div><h1>我们的私人空间</h1><p>' +
+    description +
+    '</p>' +
+    (hasLegacy ? '<small>旧版记录仍在本机，登录后可确认导入。</small>' : '') +
+    btn('sync', url ? '管理私人空间' : '连接私人空间', 'Cloud', 'primary') +
+    btn('updates', '检查更新 · v' + APP_VERSION, 'Download', 'link') +
+    '</div></section></div>'
+  );
+}
+export function page(state, u, canImport) {
+  const online = state.status === 'online';
   const { section: current, today } = u;
   const action = {
     home: 'add',
@@ -432,8 +449,8 @@ export function page(state, u) {
     .map(([k, n]) => btn('go', n, navs[k], current === k ? 'active' : '', k))
     .join(
       '',
-    )}</nav><div class="side-end">${btn('sync', state.config ? '手动同步' : '绑定仓库', state.config ? 'CircleCheck' : 'Cloud', 'plain')}<small>J人情侣APP · ${APP_VERSION}</small></div></aside>
+    )}</nav><div class="side-end">${btn('sync', online ? '私人空间' : '连接中断', online ? 'CircleCheck' : 'Cloud', 'plain')}<small>J人情侣APP · ${APP_VERSION}</small></div></aside>
  <main><header><div><h1>${names[current]}</h1><time>${showDate(today, true)} · 星期${weekdays[weekday(today)]}</time></div>
- <div>${ib('sync', '与远程仓库同步', state.config ? 'CircleCheck' : 'Cloud')}${ib('reminder-list', '今日提醒', 'Bell')}${action ? btn(action, current === 'logs' ? '写回忆' : '添加', 'Plus', 'primary') : ''}</div></header>
- ${main[current](state, u)}</main>`;
+ <div>${ib('sync', '私人空间', online ? 'CircleCheck' : 'Cloud')}${ib('reminder-list', '今日提醒', 'Bell')}${action ? btn(action, current === 'logs' ? '写回忆' : '添加', 'Plus', 'primary') : ''}</div></header>
+ ${!online ? btn('sync', '网络中断，当前显示上次读取的内容 · 重新连接', 'RefreshCw', 'cloud-banner') : canImport ? btn('sync', '发现本机旧版记录 · 查看导入选项', 'Cloud', 'cloud-banner') : ''}${main[current](state, u)}</main>`;
 }

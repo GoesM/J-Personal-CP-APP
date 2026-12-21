@@ -19,6 +19,7 @@ public final class MainActivity extends Activity {
     private static final String ORIGIN = "https://appassets.androidplatform.net";
     private static final ExecutorService local = Executors.newSingleThreadExecutor();
     private static final ExecutorService network = Executors.newSingleThreadExecutor();
+    private static final ExecutorService cloud = Executors.newSingleThreadExecutor();
     private WebView web;
     private ProgressBar loading;
     private Vault vault;
@@ -160,8 +161,9 @@ public final class MainActivity extends Activity {
                 long id = req.getLong("id");
                 String method = req.getString("method");
                 JSONObject args = req.optJSONObject("args");
-                boolean online = method.equals("github") || method.equals("latest") || method.equals("download");
-                (online ? network : local).execute(() -> invoke(id, method, args));
+                boolean update = method.equals("latest") || method.equals("download");
+                ExecutorService queue = method.startsWith("cloud") ? cloud : update ? network : local;
+                queue.execute(() -> invoke(id, method, args));
             } catch (JSONException ignored) {}
         }
     }
@@ -172,13 +174,8 @@ public final class MainActivity extends Activity {
             switch (method) {
                 case "load": value = vault.load(); break;
                 case "save": vault.save(args.getJSONObject("state")); break;
-                case "tokenSet": vault.setToken(args.getString("token")); break;
-                case "tokenHas": value = !vault.token().isEmpty(); break;
-                case "github": {
-                    boolean preview = "GET".equals(args.optString("method")) && args.has("token");
-                    value = GitHub.sync(args, preview ? args.getString("token").trim() : vault.token());
-                    break;
-                }
+                case "cloudInfo": case "cloudConnect": case "cloudRead": case "cloudWrite": case "cloudForget":
+                    value = Cloud.invoke(vault, method, args); break;
                 case "latest": value = GitHub.latest(); break;
                 case "download": {
                     String path = GitHub.download(this, args).getPath();

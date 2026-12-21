@@ -3,9 +3,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
+const https = require('node:https');
 const path = require('node:path');
 const fs = require('node:fs');
-const { github, latest, download, dueReminder, vault } = require('./bridge.cjs');
+const { cloudClient, latest, download, dueReminder, vault } = require('./bridge.cjs');
 
 function temporary(t) {
   const parent = path.resolve(__dirname, '../env');
@@ -29,8 +31,8 @@ test('Windows 本地文件仅调用系统加密，写入失败保留上一份状
   const store = vault(dir, provider);
   assert.equal(store.read('state'), null);
   store.write('state', { draft: '电影' });
-  store.write('token', 'fixture');
-  store.write('token', null);
+  store.write('cloud', { url: 'https://example.invalid', code: 'fixture' });
+  store.write('cloud', null);
   assert.deepEqual(fs.readdirSync(dir), ['state.enc']);
   assert.equal(fs.readFileSync(path.join(dir, 'state.enc'), 'utf8'), 'test:{"draft":"电影"}');
   provider.isEncryptionAvailable = () => false;
@@ -40,35 +42,117 @@ test('Windows 本地文件仅调用系统加密，写入失败保留上一份状
   assert.throws(() => store.read('state'), /无法读取/);
 });
 
-test('Windows 同步严格限定路径、请求方法和令牌范围，保留冲突状态码', async () => {
-  const root = '/repos/pair/diary';
-  const file = root + '/contents/j-couple.json';
-  const calls = [];
-  const fetch = async (url, options) => {
-    calls.push({ url, options });
-    return Response.json({ message: 'conflict' }, { status: 409 });
-  };
-  const body = { content: 'e30=' };
-  for (const [method, endpoint] of [
-    ['GET', '//untrusted.invalid/'],
-    ['GET', root + '?ref=x'],
-    ['GET', root + '/contents/token'],
-    ['GET', root + '/../../'],
-    ['PUT', root],
-    ['PUT', file + '?ref=x'],
-    ['DELETE', file],
-  ])
-    assert.throws(() => github(fetch, { path: endpoint, method, body }, 'fixture'));
+test('Windows 云连接拒绝非 HTTPS、认证信息、路径穿越、查询参数和无效授权码', async () => {
+  const client = cloudClient({ read: () => null, write: () => assert.fail('不得保存') });
+  for (const url of [
+    'http://example.invalid',
+    'https://pw@example.invalid',
+    'https://example.invalid/../',
+    'https://example.invalid/a/./b',
+    'https://example.invalid?token',
+    'https://example.invalid/#',
+    'https://example.invalid:70000',
+    'https://example.invalid/\\b',
+  ]) {
+    await assert.rejects(client('cloudConnect', { url, code: 'A'.repeat(43) }), /HTTPS/);
+  }
+  await assert.rejects(client('cloudConnect', { url: 'https://example.invalid', code: 'fixture' }), /授权码/);
+  await assert.rejects(client('cloudRead'), /UNAUTHORIZED/);
+  assert.equal(await client('cloudInfo'), null);
+});
+
+test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连接、304、写入、冲突与解绑', async (t) => {
+  const dir = temporary(t);
+  const jdk = [process.env.JAVA_HOME, 'E:/AndroidStudio/jbr', 'E:/Android Studio/jbr'].find(
+    (home) => home && fs.existsSync(path.join(home, 'bin', 'keytool.exe')),
+  );
+  const tool = jdk ? path.join(jdk, 'bin', 'keytool.exe') : 'keytool';
+  const keys = [
+    '-keystore',
+    'fixture.p12',
+    '-storetype',
+    'PKCS12',
+    '-storepass',
+    'fixture',
+    '-alias',
+    'server',
+  ];
+  const run = (...args) =>
+    execFileSync(tool, [...args, ...keys], {
+      cwd: dir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+  try {
+    run(
+      '-genkeypair',
+      '-dname',
+      'CN=invalid.test',
+      '-ext',
+      'SAN=IP:127.0.0.1',
+      '-keyalg',
+      'EC',
+      '-groupname',
+      'secp256r1',
+      '-validity',
+      '1',
+    );
+  } catch (e) {
+    if (e.code === 'ENOENT') return t.skip('需要 JDK keytool 创建临时证书');
+    throw e;
+  }
+  const pin = createHash('sha256').update(run('-exportcert')).digest('hex');
+  const token = 'A'.repeat(43),
+    code = 'jcp1.' + pin + '.' + token;
+  const saved = new Map(),
+    calls = [];
+  const store = { read: (name) => saved.get(name), write: (name, v) => saved.set(name, v) };
+  const client = cloudClient(store);
+  const initial = { revision: 0, data: { version: 1 } };
+  let status = 200;
+  const server = https.createServer(
+    { pfx: fs.readFileSync(path.join(dir, 'fixture.p12')), passphrase: 'fixture' },
+    async (req, res) => {
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const body = Buffer.concat(chunks);
+      calls.push({ headers: req.headers, url: req.url, body, method: req.method });
+      res.writeHead(status, status === 302 ? { Location: '/wrong' } : { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(status === 200 ? initial : { message: 'PRIVATE_ERROR' }));
+    },
+  );
+  await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const url = 'https://127.0.0.1:' + server.address().port + '/jcp';
+  await assert.rejects(client('cloudConnect', { url, code: 'jcp1.' + '0'.repeat(64) + '.' + token }), /证书/);
+  await assert.rejects(client('cloudConnect', { url, code: token }), /证书/);
+  await assert.rejects(client('cloudConnect', { url: url.replace('127.0.0.1', 'localhost'), code }), /证书/);
   assert.equal(calls.length, 0);
-  assert.throws(() => github(fetch, { path: root, method: 'GET' }, null), /令牌/);
-  const result = await github(fetch, { path: file, method: 'PUT', body }, 'fixture');
-  assert.deepEqual(result, { status: 409, data: { message: 'conflict' } });
-  assert.equal(calls[0].url, 'https://api.github.com' + file);
-  assert.equal(calls[0].options.redirect, 'error');
-  assert.equal(calls[0].options.headers.Authorization, 'Bearer fixture');
-  assert.equal(calls[0].options.body, JSON.stringify(body));
-  await github(fetch, { path: file + '?ref=mine%2Fnotes', method: 'GET' }, 'fixture');
-  assert.equal(calls[1].options.body, undefined);
+  assert.equal(saved.size, 0);
+  assert.deepEqual(await client('cloudConnect', { url: url + '/', code }), { url, ...initial });
+  assert.deepEqual(await cloudClient(store)('cloudInfo'), { url });
+  await assert.rejects(client('cloudWrite', { revision: 0, data: { note: '冰'.repeat(1400000) } }), /4 MiB/);
+  assert.equal(calls[0].headers.authorization, 'Bearer ' + token);
+  assert.equal(calls[0].url, '/jcp/v1/data');
+  status = 304;
+  assert.equal(await client('cloudRead', { revision: 0 }), null);
+  assert.equal(calls[1].headers['if-none-match'], '"0"');
+  const body = { revision: 0, data: { name: '小猫 🐈' } };
+  status = 409;
+  await assert.rejects(client('cloudWrite', body), /CONFLICT/);
+  assert.equal(calls[2].method, 'PUT');
+  assert.deepEqual(JSON.parse(calls[2].body), body);
+  assert.equal(calls[2].headers['content-length'], String(calls[2].body.length));
+  assert.equal(calls[2].headers['content-type'], 'application/json');
+  status = 401;
+  await assert.rejects(client('cloudConnect', { url: url + '/other', code }), /UNAUTHORIZED/);
+  assert.deepEqual(await client('cloudInfo'), { url });
+  status = 302;
+  await assert.rejects(client('cloudRead'), /响应异常/);
+  assert.equal(calls.length, 5);
+  await client('cloudForget');
+  assert.equal(await client('cloudInfo'), null);
+  await assert.rejects(client('cloudRead'), /UNAUTHORIZED/);
 });
 
 test('Windows 更新查询不携带数据令牌，只返回正式版', async () => {

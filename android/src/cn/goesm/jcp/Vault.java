@@ -11,14 +11,15 @@ import javax.crypto.spec.GCMParameterSpec;
 import org.json.JSONObject;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
-// Keep the sync token out of the WebView's state, backups and notification queue.
+// The endpoint and credential share one encrypted, atomic file, independent
+// of the old application state and unused GitHub credential.
 final class Vault {
-    private static final String KEY = "jcp-token";
-    private final AtomicFile state, token;
+    private static final String KEY = "jcp-cloud-v1";
+    private final AtomicFile state, cloud;
 
     Vault(Context context) {
         state = new AtomicFile(new File(context.getNoBackupFilesDir(), "state.json"));
-        token = new AtomicFile(new File(context.getNoBackupFilesDir(), "token.enc"));
+        cloud = new AtomicFile(new File(context.getNoBackupFilesDir(), "cloud.enc"));
     }
 
     private static void write(AtomicFile file, byte[] data) throws IOException {
@@ -57,31 +58,29 @@ final class Vault {
         return generator.generateKey();
     }
 
-    synchronized void setToken(String value) throws Exception {
-        value = value.trim();
-        if (value.isEmpty()) {
-            token.delete();
+    synchronized void setCloud(JSONObject value) throws Exception {
+        if (value == null) {
+            cloud.delete();
             return;
         }
-        if (!value.matches("[!-~]{1,1024}")) throw new IOException("令牌格式有误");
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         out.write(cipher.getIV());
-        out.write(cipher.doFinal(value.getBytes(UTF_8)));
-        write(token, out.toByteArray());
+        out.write(cipher.doFinal(value.toString().getBytes(UTF_8)));
+        write(cloud, out.toByteArray());
     }
 
-    synchronized String token() throws Exception {
+    synchronized JSONObject cloud() throws Exception {
         try {
-            byte[] data = token.readFully();
+            byte[] data = cloud.readFully();
             Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
             cipher.init(Cipher.DECRYPT_MODE, key(), new GCMParameterSpec(128, data, 0, 12));
-            return new String(cipher.doFinal(data, 12, data.length - 12), UTF_8);
+            return new JSONObject(new String(cipher.doFinal(data, 12, data.length - 12), UTF_8));
         } catch (FileNotFoundException missing) {
-            return "";
+            return null;
         } catch (Exception damaged) {
-            throw new IOException("无法读取本机令牌，请清除并重新填写");
+            throw new IOException("无法读取本机云配置，请重新填写设备授权码");
         }
     }
 }

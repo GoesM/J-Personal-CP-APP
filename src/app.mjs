@@ -1,6 +1,7 @@
 import { call } from './bridge.mjs';
 import { validate } from './sync.mjs';
-import { showSync } from './sync-ui.mjs';
+import { showCloud, resolveConflict } from './cloud-ui.mjs';
+import { snapshot, isEmpty, importRecords, saveDocument } from './cloud.mjs';
 import {
   localDay,
   year,
@@ -15,7 +16,7 @@ import {
   schedule,
   updateInfo,
 } from './model.mjs';
-import { page, esc, icon, act, btn, ib, row, hearts, logList, presetBar } from './view.mjs';
+import { welcome, page, esc, icon, act, btn, ib, row, hearts, logList, presetBar } from './view.mjs';
 
 const root = document.querySelector('#root'),
   dialog = document.querySelector('#sheet'),
@@ -23,12 +24,16 @@ const root = document.querySelector('#root'),
 const today = localDay(),
   ui = { section: 'home', tab: 0, filter: 0, today, selected: today };
 let state,
+  local,
+  hasLegacy = false,
+  polling = false,
   noticeTimer,
   busy = false,
   refreshTimer,
   downloadInfo;
 const render = () => {
-  root.innerHTML = page(state, ui);
+  root.innerHTML =
+    state.revision === null ? welcome(state, hasLegacy) : page(state, ui, hasLegacy && isEmpty(state.data));
 };
 function toast(text) {
   notice.textContent = text;
@@ -56,19 +61,146 @@ function go(section, tab = 0) {
 }
 async function notify() {
   try {
-    const ok = await call('reminders', schedule(state.data, state.prefs, ui.today));
+    const ok = await call(
+      'reminders',
+      state.revision === null
+        ? { enabled: false, time: '09:00', days: [] }
+        : schedule(state.data, state.prefs, ui.today),
+    );
     if (!ok && state.prefs.enabled) toast('通知权限未开启，请在系统设置中允许通知。');
   } catch {
     toast('本机提醒设置未生效，请检查系统通知权限。');
   }
 }
-async function save(next) {
-  validate(next.data);
-  await call('save', { state: next });
+function accept(next) {
   state = next;
   render();
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(notify, 240);
+}
+function unlock(value) {
+  accept({ ...state, ...snapshot(value), status: 'online' });
+}
+function lock(url = '', status = 'offline') {
+  ui.section = 'home';
+  ui.filter = ui.tab = 0;
+  ui.selected = ui.today;
+  notice.classList.remove('visible');
+  notice.textContent = '';
+  accept({ ...fresh(), prefs: state.prefs, url, status });
+  if (!dialog.classList.contains('cloud-sheet')) {
+    close();
+    dialog.replaceChildren();
+  }
+}
+function failed(error) {
+  if (error.message === 'UNAUTHORIZED') {
+    lock(state.url, 'unauthorized');
+    return Error('设备码已失效，请退出后使用新设备码登录。');
+  }
+  if (state.status !== 'offline' || state.revision === null) {
+    state = { ...state, status: 'offline' };
+    render();
+  }
+  return error;
+}
+async function readCloud(automatic = false) {
+  if (
+    automatic &&
+    (polling || busy || dialog.open || document.hidden || !state.url || state.status === 'unauthorized')
+  )
+    return;
+  const source = state;
+  const stale = () => automatic && (state !== source || dialog.open || busy);
+  if (automatic) polling = true;
+  try {
+    const latest = await call('cloudRead', source.revision === null ? {} : { revision: source.revision });
+    if (stale()) return;
+    if (latest) unlock(latest);
+    else if (source.status !== 'online') accept({ ...state, status: 'online' });
+  } catch (error) {
+    if (stale()) return;
+    const problem = failed(error);
+    if (!automatic) throw problem;
+  } finally {
+    if (automatic) polling = false;
+  }
+}
+function space() {
+  showCloud({
+    dialog,
+    esc,
+    close,
+    toast,
+    url: state.url,
+    revision: state.revision,
+    status: state.status,
+    hasLegacy,
+    empty: isEmpty(state.data),
+    connect: async (url, code) => {
+      let result;
+      try {
+        result = await call('cloudConnect', { url, code });
+      } catch (error) {
+        if (error.message === 'UNAUTHORIZED') throw Error('设备码无效或已被撤销，请核对后重试。');
+        throw error;
+      }
+      state = { ...state, url: result.url };
+      unlock(result);
+    },
+    forget: async () => {
+      await call('cloudForget');
+      lock();
+      await notify();
+    },
+    refresh: () => readCloud(false),
+    importLegacy: async () => {
+      try {
+        unlock(await importRecords(call, state, local.data));
+      } catch (error) {
+        throw failed(error);
+      }
+    },
+  });
+}
+async function resolve(changes) {
+  const editor = [...dialog.childNodes];
+  const scroll = dialog.scrollTop;
+  try {
+    return await resolveConflict({ dialog, changes, esc });
+  } finally {
+    dialog.replaceChildren(...editor);
+    if (!dialog.open) dialog.showModal();
+    dialog.scrollTop = scroll;
+  }
+}
+async function save(next, preferences = false) {
+  if (preferences) {
+    const updated = { ...local, prefs: next.prefs };
+    await call('save', { state: updated });
+    local = updated;
+    accept({ ...state, prefs: next.prefs });
+    return true;
+  }
+  validate(next.data);
+  const form = dialog.querySelector('form');
+  const button = form.querySelector('[type=submit],[data-action=confirm-remove]');
+  const original = button.innerHTML;
+  button.innerHTML = '正在保存…';
+  form.inert = true;
+  try {
+    const saved = await saveDocument(call, state, next.data, resolve);
+    if (!saved) return false;
+    unlock(saved);
+    return true;
+  } catch (error) {
+    if (error.message === 'UNAUTHORIZED') throw failed(error);
+    if (error.message.includes('无法连接云服务器')) failed(error);
+    throw Error(error.message + ' 请保留当前编辑，重试后核对云端记录。');
+  } finally {
+    form.inert = false;
+    button.innerHTML = original;
+  }
 }
 function modal(title, body, foot = '', form = '') {
   dialog.innerHTML = `<div class="modal"><div class="section"><h2 id="heading">${esc(title)}</h2>${ib('close', '关闭', 'X')}</div>
@@ -161,7 +293,7 @@ function edit(kind, id = '', seed = {}) {
       body =
         dateField('开始日期', 'start', v.start || ui.today, true, ui.today) +
         dateField('结束日期 · 可稍后补填', 'end', v.end, false, ui.today) +
-        '<p>月历会用实色标记已记录的日期，用虚线标记预计日期。同步时这条记录将进入私有仓库的版本历史。</p>';
+        '<p>月历会用实色标记已记录的日期，用虚线标记预计日期。保存后，已连接私人空间的设备都能查看这条记录。</p>';
       break;
     case 'activities':
       body =
@@ -198,7 +330,7 @@ async function persist(form) {
   const { form: kind, id } = form.dataset,
     next = structuredClone(state),
     data = next.data;
-  const r = { id: id || crypto.randomUUID() };
+  const r = { id: id || (form.dataset.draftId ??= crypto.randomUUID()) };
   switch (kind) {
     case 'preferences':
       next.prefs = {
@@ -280,17 +412,17 @@ async function persist(form) {
     else data[kind].push(r);
   }
   if (kind === 'activities') ui.filter = 0;
-  await save(next);
+  if (!(await save(next, kind === 'preferences'))) return;
   close();
   toast(id ? '修改已保存' : kind === 'logs' ? '已记入回忆册' : '已保存');
-  if (kind === 'activities' && form.dataset.createLog)
+  if (kind === 'activities' && form.dataset.createLog && find('activities', r.id))
     edit('logs', '', { activityId: r.id, date: form.dataset.createLog });
 }
 function remove(kind, id) {
   const n = state.data.logs.filter((l) => l.activityId === id).length;
   modal(
     '删除' + labels[kind],
-    `<p>确定删除这条${labels[kind]}吗？${kind === 'activities' && n ? '也会删除关联的 ' + n + ' 篇回忆。' : ''}删除后将无法在本机撤销。</p>`,
+    `<p>确定删除这条${labels[kind]}吗？${kind === 'activities' && n ? '也会删除关联的 ' + n + ' 篇回忆。' : ''}其他设备上的记录也会删除。</p>`,
     btn('close', '取消', null, 'plain') + btn('confirm-remove', '确认删除', 'Trash2', 'delete', id),
   );
   dialog.querySelector('form').dataset.kind = kind;
@@ -433,9 +565,14 @@ async function action(a, id, button) {
       const next = structuredClone(state);
       next.data[kind] = next.data[kind].filter((r) => r.id !== id);
       if (kind === 'activities') next.data.logs = next.data.logs.filter((l) => l.activityId !== id);
-      await save(next);
-      close();
-      return toast('已删除');
+      busy = true;
+      try {
+        if (!(await save(next))) return;
+        close();
+        return toast(find(kind, id) ? '已保留云端记录' : '已删除');
+      } finally {
+        busy = false;
+      }
     }
     case 'reminder-list': {
       const result = schedule(state.data, { ...state.prefs, enabled: true, discreet: false }, ui.today);
@@ -447,7 +584,7 @@ async function action(a, id, button) {
       );
     }
     case 'sync':
-      return showSync({ state, save, toast, close, dialog, esc });
+      return space();
     case 'updates':
       return updates();
     case 'download': {
@@ -477,8 +614,11 @@ async function action(a, id, button) {
 }
 document.addEventListener('click', (event) => {
   const target = event.target.closest('button[data-action]');
-  if (!target || busy || target.closest('.sync-panel')) return;
+  if (!target || busy) return;
   action(target.dataset.action, target.dataset.id, target).catch(message);
+});
+dialog.addEventListener('cancel', (event) => {
+  if (busy && !dialog.classList.contains('cloud-review')) event.preventDefault();
 });
 dialog.addEventListener('submit', async (event) => {
   if (!event.target.matches('form[data-form]')) return;
@@ -503,7 +643,7 @@ dialog.addEventListener('change', (event) => {
 });
 window.cpBack = () => {
   if (dialog.open) {
-    if (dialog.dataset.syncBusy !== 'true' && !busy) close();
+    if (dialog.dataset.cloudBusy !== 'true' && (!busy || dialog.classList.contains('cloud-review'))) close();
     return true;
   }
   if (ui.section !== 'home') {
@@ -513,11 +653,38 @@ window.cpBack = () => {
   return false;
 };
 async function start() {
-  const stored = await call('load');
-  state = stored || fresh();
-  validate(state.data);
-  render();
-  notify();
+  local = (await call('load')) || {};
+  state = fresh();
+  state.prefs = { ...state.prefs, ...local.prefs };
+  try {
+    hasLegacy = !!local.data && !isEmpty(validate(local.data));
+  } catch {
+    toast('旧版本机数据格式异常，已保留原件，暂时无法导入。');
+  }
+  let config;
+  try {
+    config = await call('cloudInfo');
+  } catch {
+    // A lost OS key must not prevent replacing the device credential.
+    toast('无法读取登录凭据，请用设备码重新连接。');
+  }
+  if (config) {
+    state.url = config.url;
+    root.innerHTML =
+      '<div class="entrance"><div class="app-sign" role="status"><img src="icon.svg" alt="">正在连接私人空间…</div></div>';
+    try {
+      await readCloud();
+    } catch (error) {
+      toast(error.message);
+    }
+  } else {
+    render();
+    notify();
+  }
+  const poll = () => void readCloud(true);
+  document.addEventListener('visibilitychange', poll);
+  window.addEventListener('focus', poll);
+  setInterval(poll, 15000);
   setInterval(() => {
     const date = localDay();
     if (date !== ui.today) {

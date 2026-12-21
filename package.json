@@ -1,7 +1,7 @@
 {
   "name": "j-personal-cp",
   "productName": "J人情侣APP",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "双人日历、约会清单和回忆手记",
   "author": "GoesM",
@@ -11,7 +11,8 @@
     "build": "node scripts/build.cjs",
     "test:ui": "npm run build && electron . --cp-test",
     "test": "node --test tests/*.test.mjs desktop/*.test.cjs",
-    "package:win": "npm run build && node scripts/package-win.cjs",
+    "package:win": "npm run build && node scripts/package-win.cjs && npm run shortcut:win",
+    "shortcut:win": "powershell.exe -NoProfile -NonInteractive -File scripts/desktop-shortcut.ps1",
     "package:android": "npm run build && node scripts/android.cjs",
     "checksums": "node scripts/checksums.cjs"
   },

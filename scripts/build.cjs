@@ -22,7 +22,7 @@ fs.writeFileSync('assets/icon.ico', Buffer.concat([header, ...images]));
 fs.mkdirSync('dist', { recursive: true });
 for (const name of ['icon.svg', 'winter.svg']) fs.copyFileSync('assets/' + name, 'dist/' + name);
 for (const name of ['index.html', 'style.css']) fs.copyFileSync('src/' + name, 'dist/' + name);
-fs.appendFileSync('dist/style.css', '\n' + fs.readFileSync('src/sync.css', 'utf8'));
+fs.appendFileSync('dist/style.css', '\n' + fs.readFileSync('src/cloud.css', 'utf8'));
 require('esbuild').buildSync({
   entryPoints: ['src/app.mjs'],
   bundle: true,

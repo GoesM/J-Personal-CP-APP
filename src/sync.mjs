@@ -78,110 +78,6 @@ export function validate(data) {
   return data;
 }
 
-// Only an owner/name pair (or the corresponding HTTPS clone URL) can reach
-// the native GitHub bridge. No tokens, arbitrary hosts or extra paths.
-export function normalizeConfig({ repo, branch } = {}) {
-  const name = String(repo ?? '')
-    .trim()
-    .replace(/^https:\/\/github\.com\//i, '')
-    .replace(/\/$/, '')
-    .replace(/\.git$/i, '');
-  const ref = String(branch ?? '').trim() || 'main';
-  if (!/^[a-z0-9-]+\/[\w.-]+$/i.test(name) || /\/\.+$|\.git$/i.test(name)) {
-    throw Error('请输入 GitHub 仓库名「用户名/仓库名」或对应的 HTTPS 地址。');
-  }
-  if (!/^[a-zA-Z0-9_][a-zA-Z0-9_./-]{0,199}$/.test(ref) || /\.\.|\/\.|\/\/|[/.]$|\.lock($|\/)/.test(ref)) {
-    throw Error('请检查分支名，建议使用 main。');
-  }
-  return { repo: name.toLowerCase(), branch: ref };
-}
-
-// The JSON form of GitHub's Contents API provides Base64 content up to 1 MB.
-const maxBytes = 1_000_000;
-const tooLarge = '同步文件超过 1 MB，已停止同步，请先备份并精简日记内容。';
-const changed = '远端已发生变化，请重新拉取并核对改动。';
-const isSha = (s) => text(s) && /^[0-9a-f]{40}$/i.test(s);
-function encode(data) {
-  const bytes = new TextEncoder().encode(JSON.stringify(validate(data)));
-  if (bytes.length > maxBytes) throw Error(tooLarge);
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 16384) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 16384));
-  }
-  return btoa(binary);
-}
-function decode(file) {
-  check(file?.type === 'file' && isSha(file.sha));
-  if (file.size > maxBytes) throw Error(tooLarge);
-  check(file.encoding === 'base64' && text(file.content) && file.content.length <= maxBytes * 1.5);
-  let data;
-  try {
-    const bytes = Uint8Array.from(atob(file.content), (c) => c.charCodeAt(0));
-    if (bytes.length !== file.size) throw Error();
-    data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-  } catch {
-    throw Error('远端 j-couple.json 无法读取。请先检查文件完整性。');
-  }
-  return validate(data);
-}
-async function request(path, body, missingAllowed = false, token) {
-  let response;
-  try {
-    response = await window.cp.invoke(
-      'github',
-      body ? { path, method: 'PUT', body } : { path, method: 'GET', ...(token ? { token } : {}) },
-    );
-  } catch {
-    throw Error('GitHub 连接失败。请检查网络和本机令牌后重试。');
-  }
-  const { status, data } = response || {};
-  if (status === 200 || (body && status === 201)) {
-    check(plain(data));
-    return data;
-  }
-  if (missingAllowed && status === 404) return null;
-  if (status === 401) throw Error('令牌无效或已过期，请重新绑定。');
-  if (status === 403 || status === 429) throw Error('访问受限，请检查令牌的 Contents 读写权限或稍后再试。');
-  if (status === 404) throw Error('找不到仓库或分支，请核对名称、访问权限和令牌。');
-  if (status === 409 || status === 422) throw Error(changed + '同时请检查分支是否已初始化、是否允许写入。');
-  throw Error('GitHub 请求失败，请检查网络后重试。');
-}
-export async function pull(config, token) {
-  const { repo, branch } = normalizeConfig(config);
-  const root = '/repos/' + repo;
-  const info = await request(root, null, false, token);
-  if (info?.private !== true || (info.visibility && info.visibility !== 'private')) {
-    throw Error('仅支持私有仓库。请先创建两人专用的私有数据仓库。');
-  }
-  if (!text(info.full_name) || info.full_name.toLowerCase() !== repo)
-    throw Error('仓库地址已变更，请重新核对绑定。');
-  const file = await request(
-    root + '/contents/j-couple.json?ref=' + encodeURIComponent(branch),
-    null,
-    true,
-    token,
-  );
-  if (file === null) return { sha: null, data: null };
-  return { sha: file?.sha, data: decode(file) };
-}
-export async function push(config, sha, merged) {
-  const { repo, branch } = normalizeConfig(config);
-  const content = encode(merged);
-  // Check visibility again after a long review. Supplying the reviewed blob
-  // SHA to PUT protects the remaining race between this final read and write.
-  const current = await pull({ repo, branch });
-  if (current.sha !== sha) throw Error(changed);
-  if (equal(current.data, merged)) return sha;
-  const result = await request('/repos/' + repo + '/contents/j-couple.json', {
-    branch,
-    message: 'Sync J-Personal-CP',
-    content,
-    ...(sha ? { sha } : {}),
-  });
-  if (!isSha(result?.content?.sha)) throw Error('未收到完整的推送结果，请重新拉取确认。');
-  return result.content.sha;
-}
-
 function equal(a, b) {
   if (a === b) return true;
   if (a == null || b == null || typeof a !== 'object' || typeof b !== 'object') return false;
@@ -278,11 +174,11 @@ function overlappingCycles(left, right) {
   return byId;
 }
 
-// base is the last successfully synchronized document for this repo + branch.
+// base is the revision displayed when the editor opened.
 // Every call rebuilds the same change IDs so the UI can re-run it after each
 // choice. No input is modified and no write is attempted by the review step.
 export function merge(base, local, remote, choices = {}) {
-  if (base && !remote) throw Error('原有远端数据文件已消失，请检查仓库和分支，避免覆盖历史记录。');
+  if (base && !remote) throw Error('原有云端记录已消失，请重新加载。');
   const data = [validate(base ?? empty()), validate(local), validate(remote ?? empty())];
   const indexes = data.map(index);
   // Moving a diary to a different parent under the same ID would otherwise

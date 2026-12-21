@@ -19,9 +19,9 @@ export const previousMonth = (d) =>
 export const fresh = () => ({
   data: { version: 1, profile: {}, events: [], activities: [], logs: [], cycles: [] },
   prefs: { interval: 28, length: 5, lead: 3, enabled: false, time: '09:00', discreet: true },
-  base: null,
-  config: null,
-  syncedAt: '',
+  url: '',
+  revision: null,
+  status: 'offline',
 });
 export const presets = [
   ['情人节', 2, 14],

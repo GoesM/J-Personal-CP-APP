@@ -1265,3 +1265,98 @@ body:has(dialog[open]) {
     padding: 9px;
   }
 }
+
+.entrance {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+}
+.entrance section {
+  width: min(100%, 828px);
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  overflow: hidden;
+  border: 1px solid white;
+  border-radius: 30px;
+  background: #ffffffed;
+  box-shadow: 0 24px 80px #4278ad20;
+}
+.snow-scene {
+  position: relative;
+  overflow: hidden;
+  background: linear-gradient(#c6e6ff, #eaf6ff);
+}
+.snow-scene img {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 68% center;
+}
+.invitation {
+  display: grid;
+  gap: 16px;
+  padding: 52px 44px;
+}
+.invitation h1 {
+  font-size: clamp(24px, 3vw, 31px);
+}
+.invitation p {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.85;
+}
+.app-sign {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #3572aa;
+  font-weight: 600;
+  margin-bottom: 14px;
+}
+.app-sign img {
+  width: 32px;
+  height: 32px;
+}
+.invitation .primary {
+  min-height: 48px;
+  margin-top: 10px;
+}
+.invitation .link {
+  justify-self: center;
+  color: var(--muted);
+}
+.cloud-banner {
+  width: 100%;
+  border: 1px solid #cae1f8;
+  background: #e6f3ff;
+  color: #1e5e9c;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 16px;
+  margin: 0 0 14px;
+  font-size: 14px;
+}
+@media (max-width: 720px) {
+  .entrance {
+    padding: 18px;
+  }
+  .entrance section {
+    grid-template-columns: 1fr;
+    max-width: 418px;
+  }
+  .snow-scene {
+    height: clamp(128px, 28vh, 225px);
+  }
+  .invitation {
+    padding: 24px;
+    gap: 12px;
+  }
+  .app-sign {
+    margin-bottom: 2px;
+  }
+}

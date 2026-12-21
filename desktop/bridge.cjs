@@ -2,12 +2,16 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const https = require('node:https');
+const tls = require('node:tls');
+const { isIP } = require('node:net');
 const { createHash, randomUUID } = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
 
 const source = 'GoesM/J-Personal-CP-APP';
 const maxPackage = 512 * 1024 * 1024;
-const route = /^\/repos\/([\w-]+)\/([\w.-]+)(\/contents\/j-couple\.json)?(?:\?ref=([\w.%-]+))?$/;
+const maxWrite = 4 * 1024 * 1024;
+const maxRead = 5 * 1024 * 1024;
 
 // Only the main process sees the stored token. No IPC operation returns it.
 function vault(directory, encryption) {
@@ -40,18 +44,171 @@ function vault(directory, encryption) {
   };
 }
 
-async function request(fetch, endpoint, { method = 'GET', body, token } = {}) {
-  const headers = {
-    Accept: 'application/vnd.github+json',
-    'User-Agent': 'J-Personal-CP-APP',
-  };
-  if (token) headers.Authorization = 'Bearer ' + token;
-  if (method === 'PUT') headers['Content-Type'] = 'application/json';
+function cloudConfig(input) {
+  const url = typeof input?.url === 'string' ? input.url.trim().replace(/\/+$/, '') : '';
+  const code = typeof input?.code === 'string' ? input.code.trim() : '';
+  const match = /^(?:jcp1\.([a-f0-9]{64})\.)?([A-Za-z0-9_-]{43})$/.exec(code);
+  if (!match) throw Error('请完整粘贴服务器生成的设备授权码。');
+  const invalid = '请填写 HTTPS 服务地址，不能含账号、密码、查询参数或片段。';
+  if (
+    url.length > 2048 ||
+    !/^https:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d{1,5})?(?:\/[\w.~-]+)*$/i.test(url) ||
+    /\/\.{1,2}(?:\/|$)/.test(url)
+  )
+    throw Error(invalid);
+  let base;
   try {
-    const response = await fetch('https://api.github.com' + endpoint, {
-      method,
-      headers,
-      body: method === 'PUT' ? JSON.stringify(body) : undefined,
+    base = new URL(url);
+  } catch {
+    throw Error(invalid);
+  }
+  if (base.port === '0') throw Error(invalid);
+  return { url: base.href.replace(/\/$/, ''), code, pin: match[1], token: match[2] };
+}
+
+// For a private CA, the device code is the trust anchor for this single TLS
+// connection. The HTTP client never receives a socket until the DER digest,
+// certificate lifetime and DNS/IP identity have all been checked.
+function pinnedConnection(endpoint, pin, signal) {
+  const host = endpoint.hostname.replace(/^\[|\]$/g, '');
+  return new Promise((resolve, reject) => {
+    const socket = tls.connect({
+      host,
+      port: Number(endpoint.port || 443),
+      servername: isIP(host) ? undefined : host,
+      minVersion: 'TLSv1.2',
+      rejectUnauthorized: false,
+      signal,
+    });
+    socket.once('error', reject);
+    socket.once('secureConnect', () => {
+      const cert = socket.getPeerCertificate();
+      const now = Date.now();
+      if (
+        !cert?.raw ||
+        createHash('sha256').update(cert.raw).digest('hex') !== pin ||
+        !(Date.parse(cert.valid_from) <= now && now <= Date.parse(cert.valid_to)) ||
+        tls.checkServerIdentity(host, cert)
+      ) {
+        socket.destroy();
+        reject(Error('CERTIFICATE'));
+      } else {
+        resolve(socket);
+      }
+    });
+  });
+}
+
+const validRevision = (v) => Number.isSafeInteger(v) && v >= 0;
+async function exchange(config, method, { revision, data } = {}) {
+  const put = method === 'cloudWrite';
+  if ((put || revision !== undefined) && !validRevision(revision)) throw Error('云端版本号无效。');
+  if (put && (!data || typeof data !== 'object' || Array.isArray(data))) throw Error('云端数据格式无效。');
+  const body = put ? Buffer.from(JSON.stringify({ revision, data })) : null;
+  if (body?.length > maxWrite) throw Error('数据超过 4 MiB，无法保存。');
+  const endpoint = new URL(config.url + '/v1/data');
+  const signal = AbortSignal.timeout(25000);
+  let socket;
+  let response;
+  try {
+    if (config.pin) socket = await pinnedConnection(endpoint, config.pin, signal);
+    const headers = {
+      Authorization: 'Bearer ' + config.token,
+      Accept: 'application/json',
+      'User-Agent': 'J-Personal-CP-APP',
+      'Cache-Control': 'no-store',
+    };
+    if (body) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = body.length;
+    } else if (revision !== undefined) headers['If-None-Match'] = '"' + revision + '"';
+    response = await new Promise((resolve, reject) => {
+      const req = https.request(
+        endpoint,
+        {
+          method: put ? 'PUT' : 'GET',
+          headers,
+          signal,
+          ...(socket ? { createConnection: () => socket } : { agent: false, rejectUnauthorized: true }),
+        },
+        resolve,
+      );
+      req.on('error', reject);
+      req.end(body);
+    });
+  } catch (error) {
+    socket?.destroy();
+    if (error.message === 'CERTIFICATE' || /CERT|SSL|TLS/.test(error.code || ''))
+      throw Error('服务器证书校验失败，请核对地址和设备授权码。');
+    throw Error('无法连接云服务器，请检查网络与服务器地址。');
+  }
+  try {
+    const status = response.statusCode;
+    if (status === 304 && method === 'cloudRead' && revision !== undefined) return null;
+    if (status === 401 || status === 403) throw Error('UNAUTHORIZED');
+    if (status === 409) throw Error('CONFLICT');
+    if (status === 400 || status === 422) throw Error('数据未通过服务器校验，请核对记录格式。');
+    if (status === 413) throw Error('数据过大，无法保存。');
+    if (status === 429) throw Error('请求过于频繁，请稍后重试。');
+    if (status !== 200) throw Error('云服务器响应异常，请检查服务地址和版本。');
+    let bytes = 0;
+    const chunks = [];
+    try {
+      for await (const chunk of response) {
+        bytes += chunk.length;
+        if (bytes > maxRead) throw Error();
+        chunks.push(chunk);
+      }
+      const result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      if (
+        !validRevision(result?.revision) ||
+        !result.data ||
+        typeof result.data !== 'object' ||
+        Array.isArray(result.data)
+      )
+        throw Error();
+      return { revision: result.revision, data: result.data };
+    } catch {
+      throw Error('云端数据不完整或超过 5 MiB，请检查服务。');
+    }
+  } finally {
+    response.destroy();
+  }
+}
+
+function cloudClient(store) {
+  // Serialize connection changes with writes so one device never combines
+  // the previous server's URL with the new server's credential.
+  let queue = Promise.resolve();
+  async function invoke(method, args) {
+    if (method === 'cloudForget') {
+      store.write('cloud', null);
+      return true;
+    }
+    if (method === 'cloudConnect') {
+      const config = cloudConfig(args);
+      const result = await exchange(config, method);
+      const { url, code } = config;
+      store.write('cloud', { url, code });
+      return { url, ...result };
+    }
+    const stored = store.read('cloud');
+    if (method === 'cloudInfo') return stored ? { url: cloudConfig(stored).url } : null;
+    if (!stored) throw Error('UNAUTHORIZED');
+    if (!['cloudRead', 'cloudWrite'].includes(method)) throw Error('未知操作。');
+    return exchange(cloudConfig(stored), method, args);
+  }
+  return (method, args = {}) => {
+    const result = queue.then(() => invoke(method, args));
+    queue = result.catch(() => {});
+    return result;
+  };
+}
+
+async function releaseInfo(fetch) {
+  try {
+    const response = await fetch('https://api.github.com/repos/' + source + '/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'J-Personal-CP-APP' },
       cache: 'no-store',
       credentials: 'omit',
       redirect: 'error',
@@ -65,24 +222,8 @@ async function request(fetch, endpoint, { method = 'GET', body, token } = {}) {
   }
 }
 
-function github(fetch, { path: endpoint, method, body }, token) {
-  const match = typeof endpoint === 'string' && endpoint.match(route);
-  if (
-    !match ||
-    ['.', '..'].includes(match[2]) ||
-    (match[4] && !match[3]) ||
-    !['GET', 'PUT'].includes(method) ||
-    (method === 'PUT' && (!match[3] || match[4] || typeof body?.content !== 'string'))
-  ) {
-    throw Error('仅支持指定 GitHub 仓库的情侣数据文件。');
-  }
-  if (!token) throw Error('请先设置数据仓库访问令牌。');
-  return request(fetch, endpoint, { method, body, token });
-}
-
 async function latest(fetch) {
-  // Source releases and private user data have separate authorization scopes.
-  const { status, data } = await request(fetch, '/repos/' + source + '/releases/latest');
+  const { status, data } = await releaseInfo(fetch);
   if (status === 404) throw Error('暂未找到正式发布版本。');
   if (status !== 200 || data.draft || data.prerelease) throw Error('暂时无法获取正式版信息，请稍后再试。');
   return data;
@@ -162,4 +303,4 @@ function dueReminder(schedule, lastDay, now = new Date()) {
   };
 }
 
-module.exports = { vault, github, latest, download, dueReminder };
+module.exports = { vault, cloudClient, latest, download, dueReminder };

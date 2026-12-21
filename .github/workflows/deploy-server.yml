@@ -1,0 +1,73 @@
+name: Sync server deployment branch
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - '.github/workflows/deploy-server.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-server-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test the API and check deployment scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B -m unittest discover -s server -v
+          for script in server/*.sh; do
+            bash -n "$script"
+          done
+
+  sync:
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - name: Fast-forward deploy-server with the tested server tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree=$(git rev-parse "${GITHUB_SHA}:server")
+          git cat-file -e "${tree}^{tree}"
+          parent=()
+          if git show-ref --verify --quiet refs/remotes/origin/deploy-server; then
+            previous=$(git rev-parse refs/remotes/origin/deploy-server)
+            if [[ $(git rev-parse "${previous}^{tree}") == "$tree" ]]; then
+              echo "The deployment branch already contains this server tree."
+              exit 0
+            fi
+            parent=(-p "$previous")
+          fi
+
+          # A root commit on the first run keeps client files out of this history.
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          next=$(git commit-tree "$tree" "${parent[@]}" -m "Sync server from $GITHUB_SHA")
+
+          # A delayed job must never send an older backend over a newer one.
+          git fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+          current=$(git rev-parse origin/main:server)
+          if [[ "$current" != "$tree" ]]; then
+            echo "The server tree on main has changed since verification. Skipping this run."
+            exit 0
+          fi
+          git push origin "$next:refs/heads/deploy-server"
