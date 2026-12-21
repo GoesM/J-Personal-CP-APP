@@ -91,37 +91,50 @@ final class GitHub {
         throw new IOException("下载重定向过多");
     }
 
+    private static void verify(Context context, File file, String version, String sha256) throws Exception {
+        MessageDigest sha = MessageDigest.getInstance("SHA-256");
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] buf = new byte[8192];
+            for (int n; (n = in.read(buf)) >= 0; ) sha.update(buf, 0, n);
+        }
+        StringBuilder hex = new StringBuilder();
+        for (byte b : sha.digest()) hex.append(String.format(Locale.ROOT, "%02x", b));
+        if (!hex.toString().equalsIgnoreCase(sha256)) throw new IOException("安装包校验失败，请重新下载");
+
+        PackageManager manager = context.getPackageManager();
+        PackageInfo mine = manager.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNATURES);
+        PackageInfo apk = manager.getPackageArchiveInfo(file.getPath(), PackageManager.GET_SIGNATURES);
+        if (apk == null || !mine.packageName.equals(apk.packageName) || !version.equals(apk.versionName)
+                || mine.versionCode >= apk.versionCode || apk.signatures == null || apk.signatures.length == 0
+                || !Arrays.equals(mine.signatures, apk.signatures)) {
+            throw new IOException("安装包版本或签名不匹配，已阻止安装");
+        }
+    }
+
     static File download(Context context, JSONObject args) throws Exception {
         String version = args.getString("version");
         String sha256 = args.getString("sha256");
-        if (!version.matches("\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}") || !sha256.matches("[0-9a-fA-F]{64}")) {
-            throw new IOException("版本号或 SHA-256 校验值无效");
+        if (!sha256.matches("[0-9a-fA-F]{64}")) throw new IOException("SHA-256 校验值无效");
+        File target = UpdateProvider.file(context, version);
+        if (Files.isRegularFile(target.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                verify(context, target, version, sha256);
+                UpdateProvider.prune(context, target);
+                return target;
+            } catch (IOException invalid) {
+                // Never install an unverified cached file, even on a retry.
+                target.delete();
+            }
         }
         URL url = new URL("https://github.com/" + SOURCE + "/releases/download/v" + version
-            + "/J-Personal-CP-" + version + "-android.apk");
-        File temp = File.createTempFile("jcp-", ".apk", context.getCacheDir());
+            + "/" + target.getName());
+        File temp = File.createTempFile("jcp-part-", ".apk", target.getParentFile());
         try {
             fetchApk(url, temp);
-            MessageDigest sha = MessageDigest.getInstance("SHA-256");
-            try (FileInputStream in = new FileInputStream(temp)) {
-                byte[] buf = new byte[8192];
-                for (int n; (n = in.read(buf)) >= 0; ) sha.update(buf, 0, n);
-            }
-            StringBuilder hex = new StringBuilder();
-            for (byte b : sha.digest()) hex.append(String.format(Locale.ROOT, "%02x", b));
-            if (!hex.toString().equalsIgnoreCase(sha256)) throw new IOException("安装包校验失败，请重新下载");
-
-            PackageManager manager = context.getPackageManager();
-            PackageInfo mine = manager.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNATURES);
-            PackageInfo apk = manager.getPackageArchiveInfo(temp.getPath(), PackageManager.GET_SIGNATURES);
-            if (apk == null || !mine.packageName.equals(apk.packageName) || !version.equals(apk.versionName)
-                    || mine.versionCode >= apk.versionCode || apk.signatures == null
-                    || !Arrays.equals(mine.signatures, apk.signatures)) {
-                throw new IOException("安装包版本或签名不匹配，已阻止安装");
-            }
-            File target = UpdateProvider.file(context);
+            verify(context, temp, version, sha256);
             Files.move(temp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING,
                 StandardCopyOption.ATOMIC_MOVE);
+            UpdateProvider.prune(context, target);
             return target;
         } finally {
             temp.delete();

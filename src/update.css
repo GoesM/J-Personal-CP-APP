@@ -1,0 +1,235 @@
+/* Only the notes scroll. The title and install actions each have their own row. */
+.update-panel {
+  --inset: 24px;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  max-height: min(90vh, 760px);
+  max-height: min(90dvh, 760px);
+  background: white;
+  overflow: hidden;
+}
+.update-top,
+.update-actions,
+.update-file {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.update-top {
+  padding: 20px var(--inset);
+  border-bottom: 1px solid #dfedfc;
+  background: linear-gradient(115deg, #e3f2ff, #f5faff 83%);
+}
+.update-top .ib {
+  margin-left: auto;
+  flex: none;
+}
+.update-top h2 {
+  font-size: 19px;
+  line-height: 1.4;
+}
+.update-top small {
+  display: block;
+  margin-top: 3px;
+  color: #4b698b;
+  font-size: 13px;
+}
+.update-symbol {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 15px;
+  background: linear-gradient(145deg, #61b7ff, #2176e3 84%);
+  color: white;
+  box-shadow: 0 4px 12px #2177e330;
+}
+.update-content {
+  min-width: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 20px var(--inset);
+  color: #35516b;
+  font-size: 15px;
+  line-height: 1.72;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: #bed8f5 transparent;
+}
+.update-content:focus-visible {
+  outline: 2px solid #a9d7fc;
+  outline-offset: -2px;
+}
+.update-content p {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+.update-content > * {
+  margin: 0;
+}
+.update-content > * + * {
+  margin-top: 12px;
+}
+.update-content h3,
+.update-content h4 {
+  line-height: 1.5;
+  color: var(--ink);
+  font-size: 16px;
+}
+.update-content h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  font-size: 17px;
+}
+.update-content h3::before {
+  content: '';
+  background: #459efa;
+  width: 4px;
+  height: 0.87em;
+  align-self: flex-start;
+  margin-top: 0.31em;
+  border-radius: 5px;
+  flex: none;
+}
+.update-content > * + h3 {
+  margin-top: 22px;
+}
+.update-content strong {
+  color: #163c62;
+}
+.update-content ul,
+.update-content ol {
+  padding-left: 1.4em;
+}
+.update-content li {
+  padding-left: 3px;
+}
+.update-content li::marker {
+  color: #226ec1;
+  font-weight: 650;
+}
+.update-content li + li {
+  margin-top: 12px;
+}
+.update-content code {
+  background: #eff6ff;
+  color: #1c5794;
+  font-size: 0.92em;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+.update-content .update-file {
+  align-items: flex-start;
+  padding: 13px 14px;
+  background: #eff7ff;
+  border-radius: 13px;
+  color: #205891;
+  font-size: 14px;
+  gap: 9px;
+}
+.update-file svg {
+  margin-top: 3px;
+}
+.update-file small {
+  display: block;
+  line-height: 1.6;
+  margin-top: 3px;
+  color: #315881;
+}
+.update-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  padding: 14px var(--inset) 18px;
+  border-top: 1px solid var(--edge);
+  background: #fcfeff;
+}
+.update-actions small {
+  flex: 1 1 180px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.update-actions button {
+  min-height: 44px;
+}
+.update-busy progress {
+  width: 100%;
+  height: 7px;
+  accent-color: #237fe8;
+}
+@media (max-width: 540px) {
+  .update-panel {
+    --inset: 18px;
+  }
+  .update-symbol {
+    width: 37px;
+    height: 37px;
+    border-radius: 12px;
+  }
+  .update-top {
+    gap: 9px;
+    padding-block: 17px;
+  }
+  .update-top h2 {
+    font-size: 17px;
+  }
+  .update-top small {
+    font-size: 12px;
+  }
+  .update-content {
+    font-size: 14px;
+    padding-block: 17px;
+    line-height: 1.75;
+  }
+  .update-content h3 {
+    font-size: 16px;
+  }
+  .update-actions {
+    padding-block: 11px 15px;
+    gap: 9px;
+  }
+  .update-actions small {
+    flex-basis: 100%;
+  }
+  .update-actions button {
+    flex: 1 0 auto;
+  }
+  .update-actions .plain {
+    flex: 0 0 auto;
+  }
+}
+@media (max-width: 370px), (max-height: 440px) {
+  .update-panel {
+    --inset: 15px;
+  }
+  .update-symbol {
+    display: none;
+  }
+}
+@media (max-height: 440px) {
+  .update-top,
+  .update-actions {
+    padding-block: 7px;
+  }
+  .update-top h2 {
+    font-size: 16px;
+  }
+  .update-top small {
+    margin: 0;
+    font-size: 12px;
+  }
+  .update-actions button {
+    font-size: 13px;
+    min-height: 36px;
+    padding-block: 7px;
+  }
+  .update-actions small {
+    flex-basis: 140px;
+  }
+  .update-content {
+    padding-block: 12px;
+  }
+}

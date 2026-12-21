@@ -23,21 +23,32 @@ function activityCard(a, count) {
   </button>
   <footer>${activityButtons(a.id)}</footer></section>`;
 }
-function planRow(data, p, today) {
-  const log = p.logId && data.logs.find((l) => l.id === p.logId);
+// A completed outing is a diary with an activity, whether or not a plan preceded it.
+export function completedOutings(data) {
+  const linked = new Map(data.plans.filter((p) => p.logId).map((p) => [p.logId, p]));
+  return data.logs
+    .filter((log) => log.activityId)
+    .reverse()
+    .sort((a, b) => byDate(b, a))
+    .map((log) => ({ log, plan: linked.get(log.id) }));
+}
+
+function outingRow(data, { plan, log }, today) {
+  const item = log || plan;
+  const date = item.date;
   const hint = log
-    ? '已实现 · ' +
-      (log.date ? showDate(log.date, true) : '未填实际日期') +
-      ' · ' +
-      personName(data.profile, log.author)
-    : [p.date < today ? '已到期' : '', p.companions || '只有我们俩', p.notes].filter(Boolean).join(' · ');
+    ? [plan ? '按计划完成' : '直接记录', personName(data.profile, log.author), log.diary || log.companions]
+        .filter(Boolean)
+        .join(' · ')
+    : [date < today ? '已到期' : '', plan.companions || '只有我们俩', plan.notes].filter(Boolean).join(' · ');
+  const stamp = date ? `${day(date)}<small>${month(date)} 月</small>` : icon('BookHeart', 21);
   return `<section class="plan-row">
-    <button class="plan-info" ${act('plans', p.id)}>
-      <span class="plan-date">${day(p.date)}<small>${month(p.date)} 月</small></span>
-      <span class="fill"><small>${esc(dateLabel(p.date, today))}</small><b>${esc(activityTitle(data, p.activityId))}</b>
+    <button class="plan-info" ${plan ? act('plans', plan.id) : act('read-diary', log.id)}>
+      <span class="plan-date">${stamp}</span>
+      <span class="fill"><small>${date ? esc(dateLabel(date, today)) : '未填日期'}</small><b>${esc(activityTitle(data, item.activityId))}</b>
       <small>${esc(hint)}</small></span>
     </button>
-    ${log ? btn('read-diary', '看日记', 'BookHeart', 'soft', log.id) : btn('fulfill', '记一次', 'NotebookPen', 'soft', p.id)}
+    ${log ? btn('read-diary', '看日记', 'BookHeart', 'soft', log.id) : btn('fulfill', '记一次', 'NotebookPen', 'soft', plan.id)}
   </section>`;
 }
 
@@ -47,7 +58,7 @@ export function activities(state, ui) {
   const counts = new Map();
   const pending = data.plans.filter((p) => !p.logId).sort(byDate);
   for (const p of pending) counts.set(p.activityId, (counts.get(p.activityId) || 0) + 1);
-  const finished = data.plans.filter((p) => p.logId).sort((a, b) => byDate(b, a));
+  const finished = completedOutings(data);
   const tabs = ['活动类型', '待实现', '已实现']
     .map(
       (label, i) =>
@@ -56,12 +67,12 @@ export function activities(state, ui) {
     .join('');
   const header = `<div class="tabs plan-tabs">${tabs}</div>`;
   if (ui.tab) {
-    const list = ui.tab === 1 ? pending : finished;
+    const list = ui.tab === 1 ? pending.map((plan) => ({ plan })) : finished;
     return (
       header +
       `<div class="card plan-list">${
-        list.map((p) => planRow(data, p, ui.today)).join('') ||
-        `<div class="empty">${icon('CalendarHeart', 34)}<h3>${ui.tab === 1 ? '还没有待实现的计划' : '还没有实现的计划'}</h3><p>${ui.tab === 1 ? '挑一个喜欢的活动，约好下一次见面。' : '记一次时选择对应计划，就会出现在这里。'}</p>${btn('activity-tab', '查看活动类型', 'Heart', 'soft', 0)}</div>`
+        list.map((entry) => outingRow(data, entry, ui.today)).join('') ||
+        `<div class="empty">${icon('CalendarHeart', 34)}<h3>${ui.tab === 1 ? '还没有待实现的计划' : '还没有约会记录'}</h3><p>${ui.tab === 1 ? '挑一个喜欢的活动，约好下一次见面。' : '直接「记一次」或完成一条计划，都能在这里看到。'}</p>${btn('activity-tab', '查看活动类型', 'Heart', 'soft', 0)}</div>`
       }</div>`
     );
   }

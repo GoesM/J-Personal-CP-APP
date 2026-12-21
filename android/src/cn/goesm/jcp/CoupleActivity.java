@@ -13,6 +13,7 @@ import android.view.*;
 import android.webkit.*;
 import android.widget.*;
 import java.io.*;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.concurrent.*;
 import org.json.*;
@@ -306,15 +307,24 @@ public final class CoupleActivity extends Activity {
                 }
                 case "latest": value = GitHub.latest(); break;
                 case "download": {
-                    String path = GitHub.download(this, args).getPath();
+                    File apk = GitHub.download(this, args);
+                    String filename = "";
+                    try {
+                        filename = UpdateDownloads.publish(this, apk, args.getString("version"), args.getString("sha256"));
+                    } catch (Exception ignored) {
+                        // Publishing a copy is optional. Install only the verified private file.
+                    }
+                    HashMap<String, Object> result = new HashMap<>();
+                    result.put("filename", filename == null ? "" : filename);
                     runOnUiThread(() -> {
                         if (isDestroyed()) return;
                         try {
-                            startActivity(UpdateProvider.installer());
-                            reply(id, path, null);
+                            startActivity(UpdateProvider.installer(apk));
+                            result.put("installerOpened", true);
                         } catch (RuntimeException e) {
-                            reply(id, null, "无法打开安装器，请检查系统安装权限");
+                            result.put("installerOpened", false);
                         }
+                        reply(id, new JSONObject(result), null);
                     });
                     return;
                 }

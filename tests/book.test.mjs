@@ -1,7 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { groups, entries, tags, newBook } from '../src/book.mjs';
-import { planChoices, syncPlanLink, pendingFor, planDescription } from '../src/plans.mjs';
+import { completedOutings, planChoices, syncPlanLink, pendingFor, planDescription } from '../src/plans.mjs';
+
+test('已实现以活动日记为准，包含空记、补记，按实际日期排序，每次只显示一次', () => {
+  const direct = { id: 'direct', activityId: 'cat', date: '2026-12-20', diary: '' };
+  const linked = { id: 'linked', activityId: 'cat', date: '2026-12-01', diary: '晚饭后散步' };
+  const unknown = { id: 'unknown', activityId: 'tea', date: '', diary: '' };
+  const data = {
+    logs: [linked, { id: 'other', activityId: '', date: '2026-12-24' }, direct, unknown],
+    plans: [
+      { id: 'done', activityId: 'cat', date: '2026-12-23', logId: 'linked' },
+      { id: 'future', activityId: 'cat', date: '2026-12-30', logId: '' },
+    ],
+  };
+  const original = structuredClone(data);
+  assert.deepEqual(
+    completedOutings(data).map(({ log, plan }) => [log.id, plan?.id]),
+    [
+      ['direct', undefined],
+      ['linked', 'done'],
+      ['unknown', undefined],
+    ],
+  );
+  assert.deepEqual(data, original);
+  assert.deepEqual(
+    pendingFor(data, 'cat').map((p) => p.id),
+    ['future'],
+  );
+  syncPlanLink(data, direct, 'future');
+  assert.equal(completedOutings(data).length, 3);
+  assert.equal(pendingFor(data, 'cat').length, 0);
+  syncPlanLink(data, direct, '');
+  assert.equal(completedOutings(data).length, 3);
+  direct.activityId = '';
+  assert.equal(completedOutings(data).length, 2);
+});
 
 const data = {
   photos: [

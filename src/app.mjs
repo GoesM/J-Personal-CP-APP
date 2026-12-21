@@ -1,3 +1,4 @@
+import { createUpdater } from './update-ui.mjs';
 import { fileSize } from './original.mjs';
 import {
   activityButtons,
@@ -41,7 +42,6 @@ import {
   presets,
   sortedActivities,
   schedule,
-  updateInfo,
 } from './model.mjs';
 import { loading, welcome, page, esc, icon, act, btn, ib, row, hearts, logList, presetBar } from './view.mjs';
 
@@ -57,8 +57,8 @@ let state,
   polling = false,
   noticeTimer,
   busy = false,
-  refreshTimer,
-  downloadInfo;
+  refreshTimer;
+const updater = createUpdater({ dialog, call, toast, platform: window.cp.platform, installed: APP_VERSION });
 const library = photoLibrary(call, failed);
 let writing = Promise.resolve();
 function writeLocal(patch) {
@@ -730,30 +730,6 @@ function quick(d) {
  ${!d || d <= ui.today ? row(d ? 'date-cycle' : 'cycles', '', 'Droplets', 'rose', '经期', '记录开始或结束日期') + row(d ? 'date-log' : 'choose-log', '', 'BookHeart', 'mint', '写回忆', '给一起做过的事写篇小日记') : ''}</div>`,
   );
 }
-async function updates() {
-  modal('检查更新', '<p>正在获取 GitHub 正式版…</p>');
-  const token = dialog.querySelector('form');
-  try {
-    const release = await call('latest');
-    if (!token.isConnected || !dialog.open) return;
-    downloadInfo = updateInfo(release, APP_VERSION, window.cp.platform);
-    const info = downloadInfo;
-    if (!info)
-      return modal(
-        '已是最新版本',
-        `<p>当前为 v${APP_VERSION}，暂无新版本。</p>`,
-        btn('close', '知道了', null, 'primary'),
-      );
-    modal(
-      '发现新版本 v' + info.version,
-      `<p>当前 v${APP_VERSION} · ${(info.size / 1048576).toFixed(1)} MB</p><div class="diary">${esc(info.notes.slice(0, 1500))}</div><p>下载后自动核对 SHA-256。${window.cp.platform === 'android' ? '由系统提示安装。' : '请退出旧版本，将 ZIP 解压到新文件夹后运行。'}</p>`,
-      btn('download', '下载更新', 'Download', 'primary'),
-    );
-  } catch (error) {
-    if (token.isConnected && dialog.open)
-      modal('暂时无法检查更新', `<p>${esc(error.message)}</p>`, btn('updates', '重试', 'RefreshCw', 'soft'));
-  }
-}
 function openPhoto(id) {
   const data = state.data;
   const p = find('photos', id);
@@ -1108,30 +1084,9 @@ async function action(a, id, button) {
     case 'sync':
       return space();
     case 'updates':
-      return updates();
-    case 'download': {
-      const { version, sha256 } = downloadInfo;
-      modal(
-        '正在下载 v' + version,
-        '<p>请保持应用运行，完成后将自动校验安装包。</p>',
-        btn('close', '后台下载', null, 'soft'),
-      );
-      const form = dialog.querySelector('form');
-      try {
-        await call('download', { version, sha256 });
-        if (form.isConnected && dialog.open) close();
-        toast(
-          window.cp.platform === 'android'
-            ? '校验通过，请按系统提示安装。'
-            : '校验通过，请解压后打开新版本。',
-        );
-      } catch (e) {
-        if (form.isConnected && dialog.open)
-          modal('下载未完成', `<p>${esc(e.message)}</p>`, btn('download', '重试', 'Download', 'soft'));
-        else toast(e.message);
-      }
-      break;
-    }
+      return updater.check();
+    case 'download':
+      return updater.download();
   }
 }
 document.addEventListener('click', (event) => {
