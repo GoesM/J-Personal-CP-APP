@@ -13,6 +13,7 @@ from pathlib import Path
 
 import memories
 import originals
+import plans
 from memories import Problem
 
 
@@ -24,6 +25,15 @@ BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{43})")
 
 def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def converted_document(data, revision):
+    # A converted snapshot must fit back into a plans PUT, including its envelope.
+    document = encode(data)
+    envelope = len(encode(dict(revision=revision, actor="female", data=None))) - len("null")
+    if len(document.encode("utf-8")) + envelope > MAX_BYTES:
+        raise Problem(413, "too_large")
+    return document
 
 
 @contextmanager
@@ -99,6 +109,7 @@ def personality(value):
 
 
 PROFILE = dict(nameA=text, nameB=text, since=optional_date)
+PLAN_PROFILE = dict(**PROFILE, nickA=text, nickB=text)
 MBTI = dict(male=personality, female=personality)
 COLLECTIONS = {
     "events": dict(id=identifier, title=title, month=integer(1, 12), day=integer(1, 31),
@@ -117,6 +128,12 @@ EXPANDED = {
     "photos": dict(id=lambda value: text(value) and memories.UUID.fullmatch(value), **TAGS),
     "logs": dict(id=identifier, diary=text, companions=text, **TAGS),
 }
+WITH_PLANS = {
+    **EXPANDED,
+    "activities": {k: v for k, v in EXPANDED["activities"].items() if k != "plan"},
+    "plans": dict(id=identifier, activityId=identifier, date=date, companions=text, notes=text,
+                  logId=lambda value: value == "" or identifier(value)),
+}
 
 
 def fields(obj, schema):
@@ -124,19 +141,24 @@ def fields(obj, schema):
     require(all(check(obj[key]) for key, check in schema.items()))
 
 
-def validate(data, *, expanded=False):
+def validate(data, *, expanded=False, with_plans=False):
     require(isinstance(data, dict))
+    expanded = expanded or with_plans
     if expanded:
-        require(data.keys() == EMPTY.keys() | {"mbti", "photos", "albums", "coverId"})
+        keys = EMPTY.keys() | {"mbti", "photos", "albums", "coverId"}
+        if with_plans:
+            keys.add("plans")
+        require(data.keys() == keys)
     else:
         require(data.keys() - {"mbti"} == EMPTY.keys())
     require(type(data["version"]) is int and data["version"] == 1)
     if "mbti" in data:
         fields(data["mbti"], MBTI)
     if data["profile"] != {}:
-        fields(data["profile"], PROFILE)
+        fields(data["profile"], PLAN_PROFILE if with_plans else PROFILE)
     ids = {}
-    for kind, schema in (EXPANDED if expanded else COLLECTIONS).items():
+    collections = WITH_PLANS if with_plans else EXPANDED if expanded else COLLECTIONS
+    for kind, schema in collections.items():
         require(isinstance(data[kind], list))
         ids[kind] = set()
         for item in data[kind]:
@@ -154,6 +176,15 @@ def validate(data, *, expanded=False):
             for item in data[kind]:
                 for key, target in (("activityId", "activities"), ("eventId", "events"), ("albumId", "albums")):
                     require(not item[key] or item[key] in ids[target])
+    if with_plans:
+        linked = set()
+        logs = {item["id"]: item["activityId"] for item in data["logs"]}
+        for plan in data["plans"]:
+            require(plan["activityId"] in ids["activities"])
+            key = plan["logId"]
+            if key:
+                require(key not in linked and logs.get(key) == plan["activityId"])
+                linked.add(key)
     latest = ""
     for period in sorted(data["cycles"], key=lambda item: item["start"]):
         require(period["start"] > latest)
@@ -185,14 +216,14 @@ def read_json(env):
 
 
 def read_update(obj, feature):
-    expanded = feature == "memories"
+    expanded = feature in ("memories", "plans")
     try:
         expected = {"revision", "data", "actor"} if expanded else {"revision", "data"}
         require(isinstance(obj, dict) and obj.keys() == expected)
         require(not expanded or obj["actor"] in memories.ROLES)
         require(type(obj["revision"]) is int and 0 <= obj["revision"] < 2**53)
         data = obj["data"]
-        validate(data, expanded=expanded)
+        validate(data, expanded=expanded, with_plans=feature == "plans")
         require(feature or "mbti" not in data)
         document = encode(data)
         document.encode("utf-8")  # Reject unpaired surrogate escapes before SQLite.
@@ -222,7 +253,7 @@ def save_memories(db, revision, data, document, actor):
 
 
 def route(query, method):
-    if query in ("", "features=mbti", "features=memories"):
+    if query in ("", "features=mbti", "features=memories", "features=plans"):
         return "data", query.partition("=")[2]
     name, _, value = query.partition("=")
     if name == "original":
@@ -242,7 +273,10 @@ def route(query, method):
 
 
 def check_version(db, name, value, method):
-    if name == "original":
+    if name == "data" and value == "plans":
+        if memories.schema(db) < 3:
+            raise Problem(426, "migration_required")
+    elif name == "original":
         if memories.schema(db) < 2:
             raise Problem(426, "migration_required")
     elif name != "data" or value == "memories":
@@ -312,8 +346,6 @@ def dispatch(env):
             if env.get("HTTP_IF_NONE_MATCH") == etag:
                 return 304, None, [("ETag", etag)]
             data = read_snapshot(db, revision)
-            if value != "memories" and memories.enabled(db):
-                memories.legacy(data)
         else:
             if expected != revision:
                 raise Problem(409, "revision_conflict")
@@ -324,10 +356,18 @@ def dispatch(env):
                 if "mbti" in current:
                     data["mbti"] = current["mbti"]
                     document = encode(data)
-            if value == "memories":
+            if value == "memories" and memories.schema(db) >= 3:
+                data = plans.merge_legacy(read_snapshot(db, revision), data)
+                validate(data, with_plans=True)
+                document = converted_document(data, revision + 1)
+            if value in ("memories", "plans"):
                 revision = save_memories(db, revision, data, document, actor)
             else:
                 revision = add_snapshot(db, revision, document)
+        if value != "plans" and "plans" in data:
+            data = plans.project(data)
+        if value not in ("memories", "plans") and memories.enabled(db):
+            memories.legacy(data)
         # v1.1.0 strictly validates the exact six data keys on both GET and PUT.
         if value:
             data.setdefault("mbti", {"male": "", "female": ""})

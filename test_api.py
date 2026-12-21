@@ -22,10 +22,12 @@ import app
 import manage
 import memories
 import originals
+import plans
 
 
 MBTI_QUERY = {"QUERY_STRING": "features=mbti"}
 NEW_QUERY = {"QUERY_STRING": "features=memories"}
+PLANS_QUERY = {"QUERY_STRING": "features=plans"}
 PHOTO_ID = "0c884a12-1d3a-4220-8acd-6241a22ad9af"
 MEDIA_QUERY = {"QUERY_STRING": "media=" + PHOTO_ID}
 THUMB_QUERY = {"QUERY_STRING": "thumb=" + PHOTO_ID}
@@ -68,6 +70,19 @@ def put(secret, revision, data, **extra):
 def update(secret, revision, data, actor="female"):
     value = {"revision": revision, "data": data, "actor": actor}
     return request(secret, "PUT", value=value, **NEW_QUERY)
+
+
+def update_plans(secret, revision, data, actor="male"):
+    value = {"revision": revision, "data": data, "actor": actor}
+    return request(secret, "PUT", value=value, **PLANS_QUERY)
+
+
+def planned():
+    data = plans.convert(memories.convert(example()))
+    data["profile"].update(nickA="小蓝", nickB="小白")
+    data["plans"].append(dict(id="p", activityId="a", date="2026-09-16",
+                              companions="仅供测试的同行", notes="计划私密备注", logId=""))
+    return data
 
 
 def make_image(width=20, fmt="JPEG"):
@@ -578,9 +593,14 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(request(self.one, **original_query())[0], 426)
 
         def inventory():
-            tables = ("media", "snapshots", "audit", "authors", "photo_refs")
+            tables = ("media", "audit", "authors", "photo_refs")
             with app.database() as db:
-                return [db.execute("SELECT * FROM " + table).fetchall() for table in tables]
+                rows = [db.execute("SELECT * FROM " + table).fetchall() for table in tables]
+                snapshots = []
+                for revision, raw, stamp in db.execute("SELECT * FROM snapshots ORDER BY revision"):
+                    data = json.loads(raw)
+                    snapshots.append((revision, plans.project(data) if "plans" in data else data, stamp))
+                return rows, snapshots
 
         before = inventory()
         self.assertTrue(manage.migrate(dry_run=True))
@@ -596,6 +616,205 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(request(self.one, "PUT", value=chunk(raw), **original_query())[0], 409)
         self.assertEqual(request(self.two, **NEW_QUERY)[1]["data"], doc)
         self.assertEqual(request(self.two, **THUMB_QUERY)[1]["image"], pair["thumb"])
+
+    def test_plan_schema_upgrade_from_originals_keeps_every_revision(self):
+        with app.database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            manage.migrate_memories(db)
+            originals.create_tables(db)
+            db.execute("PRAGMA user_version=2")
+        self.assertEqual(request(self.one, **PLANS_QUERY)[0], 426)
+        self.assertEqual(update_plans(self.one, 0, planned())[0], 426)
+        payload = chunk(photo_bytes())
+        self.assertEqual(request(self.one, "PUT", value=payload, **original_query())[0], 200)
+        old = with_photo()
+        old["activities"][0].update(plan="2026-11-03", companions="甲", notes="这是活动备注")
+        self.assertEqual(update(self.one, 0, old)[0], 200)
+        newer = copy.deepcopy(old)
+        newer["activities"][0].update(plan="2026-11-20", companions="乙")
+        self.assertEqual(update(self.one, 1, newer)[0], 200)
+
+        def inventory():
+            with app.database() as db:
+                tables = ("audit", "authors", "media", "photo_refs", "originals", "original_chunks")
+                rows = [db.execute("SELECT * FROM " + table).fetchall() for table in tables]
+                return rows, db.execute("SELECT revision,created_at FROM snapshots ORDER BY revision").fetchall()
+
+        before = inventory()
+        self.assertTrue(manage.migrate(dry_run=True))
+        with app.database() as db:
+            self.assertEqual(memories.schema(db), 2)
+            self.assertEqual(app.read_snapshot(db, 1), old)
+        self.assertEqual(request(self.one, **PLANS_QUERY)[0], 426)
+        self.assertTrue(manage.migrate())
+        manage.initialize()
+        self.assertFalse(manage.migrate())
+        self.assertEqual(before, inventory())
+        with app.database() as db:
+            self.assertEqual(memories.schema(db), 3)
+            self.assertEqual(app.read_snapshot(db, 0)["plans"], [])
+            for rev, source in ((1, old), (2, newer)):
+                data = app.read_snapshot(db, rev)
+                self.assertEqual(plans.project(data), source)
+                self.assertEqual(data["profile"], {**source["profile"], "nickA": "", "nickB": ""})
+                activity = source["activities"][0]
+                self.assertNotIn("plan", data["activities"][0])
+                self.assertEqual(data["plans"], [dict(id="a", activityId="a", date=activity["plan"],
+                                                     companions=activity["companions"], notes="", logId="")])
+        self.assertEqual(manage.restore(1, 2), 3)
+        self.assertEqual(request(self.two, **PLANS_QUERY)[1], {"revision": 3, "data": plans.convert(old)})
+        self.assertEqual(request(self.two, **original_query())[1], {**payload, "original": True})
+
+    def test_plan_upgrade_from_legacy_and_invalid_history_rollback(self):
+        data = example()
+        data["activities"][0].update(plan="2026-12-31", companions="朋友")
+        self.assertEqual(put(self.one, 0, data)[0], 200)
+        self.assertTrue(manage.migrate())
+        actual = request(self.one, **PLANS_QUERY)[1]
+        self.assertEqual(actual, {"revision": 1, "data": plans.convert(memories.convert(copy.deepcopy(data)))})
+        rows = request(self.one, **AUDIT_QUERY)[1]["items"]
+        self.assertNotIn("约会计划", {item["kind"] for item in rows})
+        self.assertEqual(request(self.one)[1]["data"], data)
+        self.assertEqual(request(self.one, **NEW_QUERY)[1]["data"], memories.convert(copy.deepcopy(data)))
+        self.assertEqual(request(self.one, **MBTI_QUERY)[1]["data"]["activities"], data["activities"])
+
+        with app.database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for rev in (0, 1):
+                doc = plans.project(app.read_snapshot(db, rev))
+                if rev == 1:
+                    doc["activities"][0]["plan"] = "2026-02-30"
+                db.execute("UPDATE snapshots SET document=? WHERE revision=?", (app.encode(doc), rev))
+            db.execute("PRAGMA user_version=2")
+        with self.assertRaises(ValueError):
+            manage.migrate()
+        with app.database() as db:
+            self.assertEqual(memories.schema(db), 2)
+            self.assertNotIn("plans", app.read_snapshot(db, 0))
+        self.assertEqual(request(self.one, **AUDIT_QUERY)[1]["items"], rows)
+
+    def test_plan_validation_identity_and_cross_links(self):
+        manage.migrate()
+        data = planned()
+        self.assertEqual(request(None, **PLANS_QUERY)[0], 401)
+        self.assertEqual(update_plans(None, 0, data)[0], 401)
+        self.assertEqual(put(self.one, 0, data, **PLANS_QUERY)[0], 400)
+        self.assertEqual(update_plans(self.one, 0, data, "unknown")[0], 400)
+        self.assertEqual(update_plans(self.one, 0, data, "female")[0], 400)
+        self.assertEqual(update_plans(self.one, 0, memories.convert(example()))[0], 400)
+        self.assertEqual(update(self.one, 0, data)[0], 400)
+        bad = []
+        for field, value in (("date", ""), ("date", "2026-02-29"), ("id", ""), ("logId", "gone"),
+                             ("activityId", "gone"), ("companions", None), ("notes", False),
+                             ("author", "male"), ("logId", [])):
+            item = copy.deepcopy(data)
+            item["plans"][0][field] = value
+            bad.append(item)
+        for profile in (example()["profile"], {**data["profile"], "nickB": None},
+                        {**data["profile"], "since": "2026-02-30"}, {"nameA": "小雪"}):
+            bad.append({**data, "profile": profile})
+        item = copy.deepcopy(data)
+        item["activities"][0]["plan"] = ""
+        bad.append(item)
+        item = copy.deepcopy(data)
+        item["plans"][0]["logId"] = "l"
+        item["plans"].append(dict(item["plans"][0], id="other"))
+        bad.append(item)
+        mismatch = copy.deepcopy(data)
+        mismatch["activities"].append(dict(mismatch["activities"][0], id="b"))
+        mismatch["plans"][0].update(activityId="b", logId="l")
+        bad.append(mismatch)
+        for i, doc in enumerate(bad):
+            with self.subTest(case=i):
+                self.assertEqual(update_plans(self.one, 0, doc)[0], 400)
+        self.assertEqual(request(self.one, **AUDIT_QUERY)[1]["items"], [])
+        data["profile"]["since"] = ""
+        data["plans"].append(dict(data["plans"][0], id="p2", logId="l"))
+        self.assertEqual(update_plans(self.one, 0, data)[:2], (200, {"revision": 1, "data": data}))
+        self.assertEqual(request(self.two, **PLANS_QUERY, HTTP_IF_NONE_MATCH='"1"')[0], 304)
+        self.assertEqual(update_plans(self.two, 0, data)[0], 409)
+        self.assertEqual(request(self.two, **PLANS_QUERY)[1]["data"], data)
+
+    def test_plan_audit_transitions_and_sensitive_fields(self):
+        manage.migrate()
+        doc = planned()
+        self.assertEqual(update_plans(self.one, 0, doc)[0], 200)
+        doc["activities"][0]["title"] = "猫猫咖啡"
+        self.assertEqual(update_plans(self.one, 1, doc)[0], 200)
+        doc["plans"][0]["date"] = "2026-10-21"
+        self.assertEqual(update_plans(self.two, 2, doc, "female")[0], 200)
+        doc["plans"][0]["logId"] = "l"
+        self.assertEqual(update_plans(self.one, 3, doc)[0], 200)
+        doc["plans"][0]["logId"] = ""
+        doc["logs"] = []
+        self.assertEqual(update_plans(self.two, 4, doc, "female")[0], 200)
+        doc["plans"] = []
+        self.assertEqual(update_plans(self.one, 5, doc)[0], 200)
+        rows = request(self.one, **AUDIT_QUERY)[1]["items"]
+        changes = [(r["action"], r["actor"]) for r in rows if r["kind"] == "约会计划"]
+        self.assertEqual(changes, [("删除", "male"), ("撤销实现", "female"), ("实现", "male"),
+                                   ("编辑", "female"), ("新增", "male")])
+        for private in ("计划私密备注", "仅供测试的同行", "下次再来", "阿蓝", "小蓝", "小白"):
+            self.assertNotIn(private, str(rows))
+
+    def test_legacy_projection_and_safe_updates_preserve_hidden_plans(self):
+        manage.migrate()
+        data = planned()
+        data["profile"]["nickB"] = ""
+        data["plans"].extend([dict(data["plans"][0], id="done", date="2026-09-01", logId="l"),
+                              dict(data["plans"][0], id="first", date="2026-09-10")])
+        self.assertEqual(update_plans(self.one, 0, data)[0], 200)
+        for query in ({}, MBTI_QUERY, NEW_QUERY):
+            view = request(self.two, **query)[1]["data"]
+            self.assertNotIn("plans", view)
+            self.assertEqual(view["activities"][0]["plan"], "2026-09-10")
+            self.assertEqual(view["profile"], dict(nameA="小蓝", nameB="小雪", since="2024-02-29"))
+        self.assertEqual(put(self.two, 1, example())[0], 426)
+        self.assertEqual(put(self.two, 1, example(), **MBTI_QUERY)[0], 426)
+        visible = request(self.two, **NEW_QUERY)[1]["data"]
+        visible["profile"].update(nameA="云朵", since="2026-08-23")
+        visible["activities"][0].update(score=4, companions="只有我们")
+        self.assertEqual(update(self.two, 1, visible)[:2], (200, {"revision": 2, "data": visible}))
+        current = request(self.one, **PLANS_QUERY)[1]["data"]
+        self.assertEqual(current["plans"], data["plans"])
+        self.assertEqual(current["profile"], {**data["profile"], "nickA": "云朵", "since": "2026-08-23"})
+        self.assertEqual(current["activities"][0]["score"], 4)
+        audit = request(self.one, **AUDIT_QUERY)[1]
+        for bad in ({**visible, "logs": []}, {**visible, "profile": {}},
+                    {**visible, "profile": {**visible["profile"], "nameA": ""}},
+                    {**visible, "logs": [], "activities": []},
+                    {**visible, "logs": [dict(visible["logs"][0], activityId="")]},
+                    {**visible, "activities": [dict(visible["activities"][0], plan="")]},
+                    {**visible, "activities": [dict(visible["activities"][0], plan="2027-01-01")]}):
+            self.assertEqual(update(self.two, 2, bad)[:2], (426, {"error": "upgrade_required"}))
+        self.assertEqual(request(self.one, **PLANS_QUERY)[1], {"revision": 2, "data": current})
+        self.assertEqual(request(self.one, **AUDIT_QUERY)[1], audit)
+
+    def test_legacy_reschedule_finish_and_repeat(self):
+        manage.migrate()
+        data = planned()
+        data["plans"][0]["id"] = "a"
+        self.assertEqual(update_plans(self.one, 0, data)[0], 200)
+        view = request(self.two, **NEW_QUERY)[1]["data"]
+        view["activities"][0]["plan"] = "2026-11-05"
+        self.assertEqual(update(self.two, 1, view)[0], 200)
+        item = request(self.one, **PLANS_QUERY)[1]["data"]["plans"][0]
+        self.assertEqual(item, {**data["plans"][0], "date": "2026-11-05"})
+        view["activities"][0]["plan"] = ""
+        self.assertEqual(update(self.two, 2, view)[0], 426)
+        view["logs"].append(dict(view["logs"][0], id="visit", author="female"))
+        self.assertEqual(update(self.two, 2, view)[0], 200)
+        item["logId"] = "visit"
+        self.assertEqual(request(self.one, **PLANS_QUERY)[1]["data"]["plans"], [item])
+        view["activities"][0]["plan"] = "2026-11-25"
+        self.assertEqual(update(self.two, 3, view)[0], 200)
+        active = request(self.one, **PLANS_QUERY)[1]["data"]["plans"]
+        self.assertEqual(active[0], item)
+        self.assertNotEqual(active[1]["id"], item["id"])
+        self.assertEqual(active[1]["date"], "2026-11-25")
+        view["activities"][0]["plan"] = ""
+        self.assertEqual(update(self.two, 4, view)[0], 200)
+        self.assertEqual(request(self.one, **PLANS_QUERY)[1]["data"]["plans"], [item])
 
     def test_original_formats_orientation_metadata_and_transparency(self):
         manage.migrate()
