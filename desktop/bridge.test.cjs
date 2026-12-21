@@ -5,6 +5,9 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const https = require('node:https');
+const { EventEmitter } = require('node:events');
+const { Readable } = require('node:stream');
+const { crc32 } = require('node:zlib');
 const path = require('node:path');
 const fs = require('node:fs');
 const { cloudClient, latest, download, dueReminder, vault } = require('./bridge.cjs');
@@ -107,7 +110,7 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
   const saved = new Map(),
     calls = [];
   const store = { read: (name) => saved.get(name), write: (name, v) => saved.set(name, v) };
-  const client = cloudClient(store);
+  const client = cloudClient(store, dir);
   const initial = { revision: 0, data: { version: 1 } };
   let status = 200,
     reply = initial;
@@ -186,6 +189,21 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
     assert.deepEqual(await client('cloudMediaGet', { id, thumb: small, revision: 99 }), reply);
     check('GET', (small ? 'thumb=' : 'media=') + id);
   }
+  const bytes = Buffer.from(image, 'base64');
+  const info = { name: 'JCP-' + id + '.jpg', size: bytes.length, mime: 'image/jpeg' };
+  const part = { chunk: image, ...info, sha256: createHash('sha256').update(bytes).digest('hex') };
+  reply = { ok: true, complete: true, extra: 'omitted' };
+  assert.deepEqual(await client('cloudOriginalPut', { ...part, id, index: 0, actor: 'male' }), {
+    ok: true,
+    complete: true,
+  });
+  check('PUT', 'original=' + id + '&index=0', part);
+  reply = { image, ...info, original: false, extra: 'omitted' };
+  assert.deepEqual(await client('cloudMediaGet', { id, thumb: false }), { image, ...info, original: false });
+  reply = { ...part, original: false };
+  assert.deepEqual(await client('cloudOriginalSave', { id }), { ok: true, name: info.name, original: false });
+  check('GET', 'original=' + id + '&index=0');
+  assert.deepEqual(fs.readFileSync(path.join(dir, info.name)), bytes);
   for (const before of [0, 42]) {
     reply = { items: [{ actor: 'male' }], more: before === 0 };
     assert.deepEqual(await client('cloudAudit', { before }), reply);
@@ -204,7 +222,8 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
   await assert.rejects(client('cloudWrite', { ...initial, actor: 'both' }), /本机身份/);
   await assert.rejects(client('cloudTrack', { actor: 'male', action: 'delete' }), /操作类型/);
   await assert.rejects(client('cloudTrack', { actor: 'both', action: 'login' }), /本机身份/);
-  for (const before of [-1, 0.5, '0', 2 ** 53]) await assert.rejects(client('cloudAudit', { before }), /页码/);
+  for (const before of [-1, 0.5, '0', 2 ** 53])
+    await assert.rejects(client('cloudAudit', { before }), /页码/);
   for (const bad of [id.toUpperCase(), id + '&audit=0', '../media', null])
     await assert.rejects(client('cloudMediaGet', { id: bad, thumb: false }), /编号/);
   await assert.rejects(client('cloudMediaGet', { id, thumb: 'false' }), /参数/);
@@ -219,6 +238,204 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
   assert.equal(await client('cloudInfo'), null);
   await assert.rejects(client('cloudRead'), /UNAUTHORIZED/);
   await assert.rejects(client('cloudMediaGet', { id, thumb: true }), /UNAUTHORIZED/);
+  await assert.rejects(client('cloudOriginalSave', { id }), /UNAUTHORIZED/);
+  await assert.rejects(client('cloudOriginalPut', { ...part, id, index: 0 }), /UNAUTHORIZED/);
+});
+
+const testPhotoId = '008f9e1d-8b23-40ec-b8ab-8c11636f9f52';
+const chunkSize = 2 * 1024 * 1024;
+const png = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+);
+function largePng() {
+  // An ancillary text block makes a one-pixel fixture span two transfers.
+  const text = Buffer.alloc(chunkSize + 12, 65);
+  text.writeUInt32BE(chunkSize);
+  text.write('tEXtComment\0', 4);
+  text.writeUInt32BE(crc32(text.subarray(4, -4)), text.length - 4);
+  return Buffer.concat([png.subarray(0, 33), text, png.subarray(33)]);
+}
+function partOf(bytes, index = 0) {
+  return {
+    chunk: bytes.subarray(index * chunkSize, (index + 1) * chunkSize).toString('base64'),
+    sha256: createHash('sha256').update(bytes).digest('hex'),
+    size: bytes.length,
+    mime: 'image/png',
+    name: '海边 🐈.PNG',
+    original: true,
+  };
+}
+function mockTransfers(t) {
+  const directory = temporary(t);
+  const calls = [],
+    replies = [];
+  let saved = { url: 'https://example.invalid/jcp', code: 'A'.repeat(43) };
+  const client = cloudClient(
+    {
+      read: () => saved,
+      write: (_, value) => {
+        saved = value;
+      },
+    },
+    directory,
+  );
+  t.mock.method(https, 'request', (endpoint, options, receive) => {
+    const req = new EventEmitter();
+    req.end = (body) => {
+      calls.push({ url: endpoint.search, method: options.method, body: body && JSON.parse(body) });
+      const reply = replies.shift();
+      const result = Readable.from([Buffer.from(JSON.stringify(reply ?? {}))]);
+      result.statusCode = typeof reply === 'number' ? reply : 200;
+      receive(result);
+    };
+    return req;
+  });
+  const put = (index, args) => client('cloudOriginalPut', { id: testPhotoId, index, ...args });
+  const save = (args = {}) => client('cloudOriginalSave', { id: testPhotoId, ...args });
+  return { directory, calls, replies, client, put, save };
+}
+
+test('Windows 按 2 MiB 上传和下载原始字节，保留扩展名，不覆盖同名文件，切换空间需等待', async (t) => {
+  const { directory, calls, replies, client, put, save } = mockTransfers(t);
+  const bytes = largePng();
+  const first = partOf(bytes),
+    last = partOf(bytes, 1);
+  replies.push({ ok: true, complete: false }, { ok: true, complete: true }, first, last);
+  assert.deepEqual(await put(0, first), { ok: true, complete: false });
+  assert.deepEqual(await put(1, last), { ok: true, complete: true });
+  const existing = path.join(directory, first.name);
+  fs.writeFileSync(existing, 'keep this file');
+  const [result] = await Promise.all([
+    save({ directory: '../', name: 'wrong.jpg', index: 9 }),
+    client('cloudForget'),
+  ]);
+  assert.deepEqual(result, { ok: true, name: '海边 🐈 (1).PNG', original: true });
+  assert.deepEqual(fs.readFileSync(path.join(directory, result.name)), bytes);
+  assert.equal(fs.readFileSync(existing, 'utf8'), 'keep this file');
+  assert.equal(fs.readdirSync(directory).length, 2);
+  assert.equal(await client('cloudInfo'), null);
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ['PUT', 'PUT', 'GET', 'GET'],
+  );
+  for (const [i, call] of calls.entries()) {
+    assert.equal(call.url, '?original=' + testPhotoId + '&index=' + (i % 2));
+    if (i < 2) {
+      const { original, ...payload } = i === 0 ? first : last;
+      assert.deepEqual(call.body, payload);
+    } else assert.equal(call.body, null);
+  }
+});
+
+test('Windows 预览只转发允许的原图信息，下载过滤路径、设备名、双向控制符和伪造后缀', async (t) => {
+  const { directory, replies, client, save } = mockTransfers(t);
+  const part = partOf(png);
+  const image = '/9j/AAH/2Q==';
+  replies.push({ ...part, image, unexpected: 'omitted' }, { image });
+  const { name, mime, size } = part;
+  assert.deepEqual(await client('cloudMediaGet', { id: testPhotoId, thumb: false }), {
+    image,
+    original: true,
+    name,
+    mime,
+    size,
+  });
+  assert.deepEqual(await client('cloudMediaGet', { id: testPhotoId, thumb: false }), { image });
+  for (const [name, expected] of [
+    ['..\\..\\CON.exe', '_CON.png'],
+    ['/tmp/aux.something.bat', '_aux.something.png'],
+    ['.\\folder\\海边\u202eexe:恶意.exe', '海边_exe_恶意.png'],
+    ['a'.repeat(180), 'a'.repeat(176) + '.png'],
+  ]) {
+    replies.push({ ...part, name });
+    const saved = await save();
+    assert.equal(saved.name, expected);
+    assert.equal(path.dirname(path.resolve(directory, saved.name)), directory);
+    assert.deepEqual(fs.readFileSync(path.join(directory, saved.name)), png);
+  }
+  const webp = Buffer.from('UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA', 'base64');
+  replies.push({ ...partOf(webp), mime: 'image/webp', name: '测试.png' });
+  assert.equal((await save()).name, '测试.webp');
+  assert.deepEqual(fs.readFileSync(path.join(directory, '测试.webp')), webp);
+});
+
+test('Windows 拒绝不合法的原图上传，最高允许 50 MiB，服务端必须确认正确的末片状态', async (t) => {
+  const { calls, replies, put, save } = mockTransfers(t);
+  const part = partOf(png);
+  for (const changes of [
+    { id: testPhotoId + '&index=1' },
+    { id: testPhotoId.toUpperCase() },
+    { index: -1 },
+    { index: 1 },
+    { index: '0' },
+    { index: 0.5 },
+    { index: 25 },
+    { size: 0 },
+    { size: part.size - 1 },
+    { size: part.size + 0.5 },
+    { size: 50 * 1024 * 1024 + 1 },
+    { mime: 'image/jpeg' },
+    { mime: 'image/svg+xml' },
+    { name: 'a'.repeat(181) },
+    { name: null },
+    { name: ' ' },
+    { name: 'broken\ud800.png' },
+    { sha256: part.sha256.toUpperCase() },
+    { sha256: 'abc' },
+    { chunk: 'data:image/png;base64,' + part.chunk },
+    { chunk: '!' + part.chunk.slice(1) },
+    { chunk: Buffer.alloc(part.size).toString('base64') },
+  ])
+    await assert.rejects(put(0, { ...part, ...changes }));
+  await assert.rejects(save({ id: '../file' }), /编号/);
+  assert.equal(calls.length, 0);
+  replies.push({ ok: true, complete: true }, { ok: true, complete: false }, { ok: true, complete: true });
+  const boundary = { ...part, size: 50 * 1024 * 1024, chunk: Buffer.alloc(chunkSize).toString('base64') };
+  assert.deepEqual(await put(24, boundary), { ok: true, complete: true });
+  await assert.rejects(put(0, part), /分片/);
+  await assert.rejects(put(0, partOf(largePng())), /分片/);
+});
+
+test('Windows 在校验前不落盘，拒绝损坏分片、元数据改变、中断和错误摘要', async (t) => {
+  const { directory, replies, save } = mockTransfers(t);
+  const sample = partOf(png);
+  for (const changes of [
+    { size: 50 * 1024 * 1024 + 1 },
+    { mime: 'image/jpeg' },
+    { original: false },
+    { original: 1 },
+    { sha256: 'invalid' },
+    { chunk: sample.chunk.slice(4) },
+    { name: ' ' },
+  ]) {
+    replies.push({ ...sample, ...changes });
+    await assert.rejects(save(), /分片/);
+  }
+  replies.push({ ...sample, sha256: '0'.repeat(64) });
+  await assert.rejects(save(), /SHA-256/);
+  const bytes = largePng();
+  const first = partOf(bytes),
+    last = partOf(bytes, 1);
+  replies.push(first, { ...last, name: '另一个文件.png' }, first, 401, first, 404);
+  await assert.rejects(save(), /不一致/);
+  await assert.rejects(save(), /UNAUTHORIZED/);
+  await assert.rejects(save(), /未找到/);
+  assert.deepEqual(fs.readdirSync(directory), []);
+});
+
+test('Windows 下载目录写入失败时不影响已有文件，不遗留照片临时文件', async (t) => {
+  const { directory, replies, save } = mockTransfers(t);
+  const part = partOf(png);
+  const existing = path.join(directory, part.name);
+  fs.writeFileSync(existing, 'existing');
+  replies.push(part);
+  t.mock.method(fs.promises, 'copyFile', async () => {
+    throw Object.assign(Error('IO'), { code: 'ENOSPC' });
+  });
+  await assert.rejects(save(), /保存照片失败/);
+  assert.deepEqual(fs.readdirSync(directory), [part.name]);
+  assert.equal(fs.readFileSync(existing, 'utf8'), 'existing');
 });
 
 test('Windows 更新查询不携带数据令牌，只返回正式版', async () => {

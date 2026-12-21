@@ -168,9 +168,11 @@ export function schedule(data, prefs, today) {
 export function updateInfo(release, installed, platform) {
   const version = release.tag_name?.match(/^v(\d+\.\d+\.\d+)$/)?.[1];
   if (!version || release.draft || release.prerelease) throw Error('暂时没有可用的正式版本。');
-  // The release numbering restarted at 0.0.1. A previous 1.x package may
-  // still be marked as latest while the new channel is being published.
-  if (installed.startsWith('0.0.') !== version.startsWith('0.0.')) return null;
+  // 0.0.1 followed 1.2.0. Only 1.3.0 and later supersede that demo.
+  if (installed.startsWith('0.0.') && !version.startsWith('0.0.')) {
+    const [major, minor] = version.split('.').map(Number);
+    if (major < 1 || (major === 1 && minor < 3)) return null;
+  }
   const parts = installed.split('.');
   const cmp = version
     .split('.')

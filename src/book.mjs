@@ -138,24 +138,30 @@ export function tagFields(data, item) {
   </div>
   <label class="field album-inline" hidden>子相册名称<input name="newAlbum" maxlength="40" placeholder="例如，海边的夏天"></label></div>`;
 }
-export function uploadBody(data, seed, asCover) {
-  return `<label class="photo-input">${icon('ImagePlus', 27)}<b>选择${asCover ? '一张合照' : '照片'}</b><small>JPG、PNG 或 WebP · ${asCover ? '保存后两台设备都会更新' : '每次最多 12 张'}</small>
-  <input type="file" name="pictures" accept="image/jpeg,image/png,image/webp" ${asCover ? '' : 'multiple'}></label><div class="photo-previews"></div>
+export function uploadBody(data, seed) {
+  return `<label class="photo-input">${icon('ImagePlus', 27)}<b>选择照片</b><small>JPG、PNG 或 WebP · 每次最多 12 张</small>
+  <input type="file" name="pictures" accept="image/jpeg,image/png,image/webp" multiple></label>
+  <div class="photo-previews"></div>
+  <div class="original-tip">${icon('Cloud', 19)}<div><b>原图上传 · 每张最多 50 MB</b><small>原文件会保留拍摄时间、定位等信息。标签应用到本次选择的所有照片。</small></div></div>
   ${tagFields(data, seed)}
-  ${asCover ? '<input type="hidden" name="asCover" value="1">' : '<label class="toggle"><span>将第一张设为首页合照</span><input type="checkbox" name="asCover"></label>'}
-  <small>上传前会压缩为 JPEG，长边不超过 2560 像素。所填标签应用到本次所选照片。</small>`;
+  <div class="transfer" hidden><div class="section"><span role="status"></span><button type="button" class="link">暂停</button></div><progress></progress></div>`;
+}
+export function coverGrid(data, albumId = '') {
+  const rows = data.photos.filter((p) => !albumId || p.albumId === albumId);
+  return (
+    rows
+      .reverse()
+      .map((p) => imageTile(data, p, true))
+      .join('') || '<p>这个子相册暂无照片。</p>'
+  );
 }
 export function chooseCover(data) {
-  return `<p>首页和加载页共用这张合照，另一台设备也会更新。</p>
-    ${btn('upload-cover', '上传新合照', 'ImagePlus', 'soft')}
-    ${
-      data.photos.length
-        ? `<h3>从相册选择</h3><div class="snap-grid small-grid">${[...data.photos]
-            .reverse()
-            .map((p) => imageTile(data, p, true))
-            .join('')}</div>`
-        : ''
-    }`;
+  if (!data.photos.length)
+    return `<div class="empty cover-empty">${icon('Images', 38)}<h3>相册里还没有照片</h3><p>先在回忆册上传照片，再回来选择合照。</p>${btn('go', '去回忆册', 'BookHeart', 'soft', 'logs')}</div>`;
+  const albums = data.albums.filter((a) => data.photos.some((p) => p.albumId === a.id));
+  return `<p>从相册选择一张照片。首页和加载页将同步使用这张合照。</p>
+    ${albums.length ? `<label class="field">所属子相册<select name="coverAlbum"><option value="">全部照片（${data.photos.length}）</option>${albums.map((a) => `<option value="${esc(a.id)}">${esc(a.title)}</option>`).join('')}</select></label>` : '<h3>从相册选择</h3>'}
+    <div class="snap-grid small-grid">${coverGrid(data)}</div>`;
 }
 export function personPicker(actor = '') {
   return `<p>选择这台设备的使用者。之后的照片、日记和操作都会标记为本人，随时可在设置中更换。</p>

@@ -15,8 +15,8 @@ if (!jdk || !fs.existsSync(androidJar) || !fs.existsSync(path.join(tools, 'aapt2
   throw Error('请配置 JAVA_HOME、ANDROID_HOME、ANDROID_BUILD_TOOLS 及 ANDROID_PLATFORM');
 }
 if (!/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(version)) throw Error('Android 版本须为三段数字，每段最多三位');
-// The public version sequence restarted at 0.0.1 after 1.2.0 (1002000).
-// Keep the new sequence above every legacy build for in-place upgrades.
+// Retain the offset after returning to 1.x, so 1.3.0 (3003000) can
+// upgrade both the demo 0.0.1 (2000001) and 1.2.0 (1002000) in place.
 const code = 2_000_000 + version.split('.').reduce((num, part) => num * 1000 + Number(part), 0);
 const env = path.join(base, 'env');
 const signing = path.join(env, 'signing');

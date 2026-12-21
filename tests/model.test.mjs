@@ -98,7 +98,7 @@ test('日历只标注有日期的日记和照片，活动次数只看关联日�
   assert.equal(sortedActivities(data)[0].count, 1);
 });
 
-test('新版本只跟随 0.0.x 序列，忽略旧 1.x 安装包', () => {
+test('正式版从 1.3.0 接续 0.0.1，忽略此前旧安装包', () => {
   const build = (version) => ({
     tag_name: 'v' + version,
     assets: [{ name: 'J-Personal-CP-' + version + '-win-x64.zip', digest: 'sha256:' + '1'.repeat(64) }],
@@ -106,6 +106,10 @@ test('新版本只跟随 0.0.x 序列，忽略旧 1.x 安装包', () => {
   for (const version of ['1.0.0', '1.2.0', '0.1.0', '0.0.1'])
     assert.equal(updateInfo(build(version), '0.0.1', 'windows'), null);
   assert.equal(updateInfo(build('0.0.1'), '1.2.0', 'windows'), null);
+  for (const from of ['0.0.1', '1.2.0'])
+    assert.equal(updateInfo(build('1.3.0'), from, 'windows').version, '1.3.0');
+  assert.equal(updateInfo(build('1.3.1'), '1.3.0', 'windows').version, '1.3.1');
+  for (const to of ['1.2.0', '0.0.1', '1.3.0']) assert.equal(updateInfo(build(to), '1.3.0', 'windows'), null);
   assert.equal(updateInfo(build('0.0.10'), '0.0.9', 'windows').version, '0.0.10');
   assert.throws(() => updateInfo({ ...build('0.0.2'), prerelease: true }, '0.0.1', 'windows'));
 });

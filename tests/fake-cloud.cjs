@@ -43,11 +43,35 @@ module.exports = async (method, args = {}) => {
       const list = audit.filter((item) => !args.before || item.id < args.before);
       return { items: list.slice(0, 6), more: list.length > 6 };
     }
+    case 'cloudOriginalPut': {
+      const { nativeImage } = require('electron');
+      const { createHash } = require('node:crypto');
+      const { id, index, chunk, size, sha256, mime, name } = args;
+      const parts = media.get(id)?.parts || [];
+      parts[index] = Buffer.from(chunk, 'base64');
+      media.set(id, { parts });
+      const bytes = Buffer.concat(parts);
+      if (bytes.length < size) return { ok: true, complete: false };
+      if (bytes.length !== size || createHash('sha256').update(bytes).digest('hex') !== sha256)
+        throw Error('原图不一致');
+      const pic = nativeImage.createFromBuffer(bytes);
+      const image = pic.toJPEG(90).toString('base64');
+      const thumb = pic.resize({ width: 300 }).toJPEG(80).toString('base64');
+      media.set(id, { parts, sha256, size, mime, name, image, thumb, original: true });
+      return { ok: true, complete: true };
+    }
+    case 'cloudOriginalSave': {
+      const { name, original, sha256 } = media.get(args.id);
+      module.exports.downloaded = sha256;
+      return { ok: true, name, original };
+    }
     case 'cloudMediaPut':
       media.set(args.id, args);
       return { ok: true };
-    case 'cloudMediaGet':
-      return { image: media.get(args.id)[args.thumb ? 'thumb' : 'image'] };
+    case 'cloudMediaGet': {
+      const { image, thumb, name, size, mime, original } = media.get(args.id);
+      return args.thumb ? { image: thumb } : { image, name, size, mime, original };
+    }
     case 'cloudRead':
       if (module.exports.delay) await new Promise((r) => setTimeout(r, module.exports.delay));
       if (!connected) throw Error('UNAUTHORIZED');
@@ -73,3 +97,4 @@ module.exports = async (method, args = {}) => {
   }
 };
 module.exports.device = Object.freeze(device);
+module.exports.getOriginal = (id) => media.get(id);

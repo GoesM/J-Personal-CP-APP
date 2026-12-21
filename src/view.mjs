@@ -188,7 +188,7 @@ export function hero(data, today) {
    since
      ? `<h1>在一起 <strong>${diff(since, today) + 1}</strong> 天</h1><span>${icon('CalendarHeart', 16)} 从 ${showDate(since, true)} 开始</span>`
      : `<h1>相遇的那一天</h1>${btn('profile', '设置在一起的日子', 'Heart', 'primary')}`
- }</div><button class="cover-button" ${act('cover')}>${icon('Camera', 16)}${data.coverId ? '更换合照' : '添加合照'}</button></section>`;
+ }</div><button class="cover-button" ${act('cover')}>${icon('Camera', 16)}${data.coverId ? '更换合照' : '选择合照'}</button></section>`;
 }
 function home(state, u) {
   const { data, prefs } = state,
@@ -428,7 +428,7 @@ function settings(state) {
   return `<div class="columns"><section class="card">${section('我们俩')}
  ${row('identity', '', 'UserRound', 'blue', '本机使用者', actorName(state.actor) + ' · 点击切换')}
  ${row('audit', '', 'History', 'violet', '操作日志', '查看两个人的修改记录')}
- ${row('cover', '', 'Images', 'mint', '首页合照', '首页与加载页共用，所有设备同步')}
+ ${row('cover', '', 'Images', 'mint', '首页合照', '从相册选择，首页和加载页同步更新')}
  ${row('profile', '', 'Heart', 'blue', profile.since ? (profile.nameA || '我') + ' 和 ' + (profile.nameB || '你') : '设置两人资料', profile.since ? showDate(profile.since, true) + ' 在一起' : '昵称与恋爱起始日')}
  <button class="row mt-entry" ${act('mbti')}><img src="${iconPath(pair)}" alt=""><span class="fill"><b>情侣图标</b><small>${esc(description)}</small></span>${icon('ChevronRight', 16)}</button>
  ${row('preferences', '', 'Bell', 'violet', '每日提醒与周期设置', prefs.enabled ? prefs.time + ' · ' + (prefs.discreet ? '隐藏通知详情' : '显示通知详情') : '系统通知已关闭')}

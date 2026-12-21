@@ -330,6 +330,86 @@ img[data-media].unavailable {
 .photo-view .ib:last-of-type {
   right: 8px;
 }
+.transfer[hidden],
+.transfer button[hidden],
+.original-row button[hidden] {
+  display: none;
+}
+.transfer progress {
+  accent-color: var(--blue);
+  width: 100%;
+  height: 8px;
+}
+.transfer .section {
+  margin: 0;
+  font-size: 14px;
+}
+.original-tip,
+.original-row {
+  background: #eef7ff;
+  border: 1px solid #dceeff;
+  color: #265680;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 15px;
+  font-size: 14px;
+}
+.original-tip {
+  align-items: flex-start;
+}
+.original-tip svg {
+  margin-top: 2px;
+  color: #3686db;
+}
+.original-row > div,
+.original-tip > div {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+.original-tip small,
+.original-row small {
+  display: block;
+  margin-top: 4px;
+  line-height: 1.5;
+  color: #526e89;
+}
+.original-row button {
+  flex: none;
+  background: white;
+  font-size: 14px;
+  min-height: 38px;
+}
+.original-row button:disabled {
+  opacity: 0.6;
+}
+.original-row small {
+  max-height: 4.5em;
+  overflow: auto;
+}
+.small-grid > p {
+  grid-column: 1/-1;
+}
+.cover-empty {
+  padding: 26px 4px;
+}
+.cover-empty > svg {
+  color: #3c90ec;
+}
+@media (max-width: 420px) {
+  .original-row button {
+    font-size: 13px;
+    padding: 8px;
+  }
+  .original-row,
+  .original-tip {
+    font-size: 13px;
+    padding: 10px;
+    gap: 7px;
+  }
+}
 .photo-meta {
   display: grid;
   gap: 5px;

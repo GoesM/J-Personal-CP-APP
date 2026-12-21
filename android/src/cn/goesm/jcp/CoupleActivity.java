@@ -20,6 +20,7 @@ import org.json.*;
 public final class CoupleActivity extends Activity {
     private static final int NOTIFICATIONS = 32;
     private static final int PICK_IMAGES = 33;
+    private static final int SAVE_PHOTO = 34;
     private static final String PERMISSION = "android.permission.POST_NOTIFICATIONS";
     private static final String ORIGIN = "https://appassets.androidplatform.net";
     private static final ExecutorService local = Executors.newSingleThreadExecutor();
@@ -31,6 +32,8 @@ public final class CoupleActivity extends Activity {
     private long permissionRequest = -1;
     private ValueCallback<Uri[]> fileSelection;
     private boolean multiple;
+    private PhotoDownload pendingPhoto;
+    private long pendingPhotoId;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -56,6 +59,7 @@ public final class CoupleActivity extends Activity {
                 multiple = mode == FileChooserParams.MODE_OPEN_MULTIPLE;
                 Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                     .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+                    .putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"image/jpeg", "image/png", "image/webp"})
                     .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 try {
@@ -146,6 +150,8 @@ public final class CoupleActivity extends Activity {
 
     @Override protected void onDestroy() {
         completeSelection(null);
+        if (pendingPhoto != null) pendingPhoto.close();
+        pendingPhoto = null;
         web.removeJavascriptInterface("CoupleNative");
         web.destroy();
         super.onDestroy();
@@ -165,11 +171,30 @@ public final class CoupleActivity extends Activity {
                 checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
                     Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) return false;
         String type = getContentResolver().getType(uri);
-        return type != null && type.startsWith("image/") && !type.equals("image/svg+xml");
+        return "image/jpeg".equals(type) || "image/png".equals(type) || "image/webp".equals(type);
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
         super.onActivityResult(requestCode, resultCode, result);
+        if (requestCode == SAVE_PHOTO && pendingPhoto != null) {
+            PhotoDownload download = pendingPhoto;
+            long id = pendingPhotoId;
+            pendingPhoto = null;
+            if (resultCode != RESULT_OK || result == null) {
+                download.close();
+                reply(id, new JSONObject(java.util.Collections.singletonMap("cancelled", true)), null);
+            } else {
+                Uri target = result.getData();
+                local.execute(() -> {
+                    try (PhotoDownload photo = download) {
+                        reply(id, photo.saveToDocument(this, target), null);
+                    } catch (Exception e) {
+                        reply(id, null, "照片另存失败，请检查所选位置和剩余空间。");
+                    }
+                });
+            }
+            return;
+        }
         if (requestCode != PICK_IMAGES || fileSelection == null) return;
         Uri[] selected = null;
         if (resultCode == RESULT_OK && result != null) {
@@ -189,6 +214,23 @@ public final class CoupleActivity extends Activity {
             if (selected == null) Toast.makeText(this, "无法读取所选照片，请重新选择", Toast.LENGTH_SHORT).show();
         }
         completeSelection(selected);
+    }
+
+    private void chooseSaveLocation(long id, PhotoDownload download) {
+        if (isDestroyed() || isFinishing() || pendingPhoto != null) {
+            download.close();
+            if (!isDestroyed()) reply(id, null, "请先完成上一张照片的保存。");
+            return;
+        }
+        pendingPhotoId = id;
+        pendingPhoto = download;
+        try {
+            startActivityForResult(download.createDocument(), SAVE_PHOTO);
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            pendingPhoto = null;
+            download.close();
+            reply(id, null, "无法打开系统的另存为窗口。");
+        }
     }
 
     private void reply(long id, Object value, String error) {
@@ -247,7 +289,21 @@ public final class CoupleActivity extends Activity {
                 case "setCoupleIcon": value = CoupleIcons.set(this, args == null ? null : args.opt("key")); break;
                 case "cloudInfo": case "cloudConnect": case "cloudRead": case "cloudWrite": case "cloudForget":
                 case "cloudMediaGet": case "cloudMediaPut": case "cloudTrack": case "cloudAudit":
+                case "cloudOriginalPut":
                     value = Cloud.invoke(vault, method, args); break;
+                case "cloudOriginalSave": {
+                    PhotoDownload download = PhotoDownload.fetch(this, vault, args);
+                    if (Build.VERSION.SDK_INT < 29) {
+                        runOnUiThread(() -> chooseSaveLocation(id, download));
+                        return;
+                    }
+                    try (PhotoDownload photo = download) {
+                        value = photo.saveToPictures(getContentResolver());
+                    } catch (Exception e) {
+                        throw new IOException("无法保存到相册，请检查存储空间后重试。");
+                    }
+                    break;
+                }
                 case "latest": value = GitHub.latest(); break;
                 case "download": {
                     String path = GitHub.download(this, args).getPath();

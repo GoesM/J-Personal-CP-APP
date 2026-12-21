@@ -314,6 +314,9 @@ module.exports = async (win, app) => {
     await dismissed();
     assert.equal(await js("window.cp.invoke('load').then(s=>s.actor)"), 'female');
     win.setContentSize(390, 844);
+    await click('cover');
+    await visible('.cover-empty');
+    assert.equal(await js("!!document.querySelector('[data-action=upload-cover],input[type=file]')"), false);
     await click('go', 'logs');
     await click('new-diary');
     await fill({ diary: '今天遇见了刚好合适的风。' });
@@ -340,11 +343,13 @@ module.exports = async (win, app) => {
       }
       const input=document.querySelector('[name=pictures]');
       input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));
+      return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await dt.files[0].arrayBuffer())));
     })()`);
     await click('upload');
-    await files(3);
+    const originalHash = Buffer.from(await files(3)).toString('hex');
+    assert.equal(await js("!!document.querySelector('[name=asCover]')"), false);
     await js(
-      `const alb=document.querySelector('[name=albumId]');alb.value=':new:';alb.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('[name=asCover]').click();`,
+      `const alb=document.querySelector('[name=albumId]');alb.value=':new:';alb.dispatchEvent(new Event('change',{bubbles:true}));`,
     );
     await shot('upload');
     const labels = { date: today, activityId: first.data.activities[0].id, eventId: first.data.events[0].id };
@@ -352,7 +357,17 @@ module.exports = async (win, app) => {
     const data = (await readCloud()).data;
     assert.equal(data.photos.length, 3);
     const cover = data.photos[0].id;
-    assert.equal(data.coverId, cover);
+    assert.equal(data.coverId, '');
+    assert.equal(fakeCloud.getOriginal(cover).sha256, originalHash);
+    assert.equal(fakeCloud.getOriginal(cover).mime, 'image/png');
+    await click('photos', cover);
+    await visible('[data-action=save-photo]:enabled');
+    await click('save-photo');
+    await until("document.querySelector('.original-row small').textContent.includes('已保存')");
+    assert.equal(fakeCloud.downloaded, originalHash);
+    await click('cover-choose');
+    await fill({});
+    assert.equal((await readCloud()).data.coverId, cover);
     await until(`window.cp.invoke('load').then(s=>s.cover?.id==='${cover}')`);
     labels.albumId = data.albums[0].id;
     assert.deepEqual(data.photos[0], { id: cover, author: 'female', ...labels });
@@ -383,6 +398,14 @@ module.exports = async (win, app) => {
     await click('go', 'home');
     await visible('.cover-art.ready');
     await shot('cover-home');
+    await click('cover');
+    await visible('[name=coverAlbum]');
+    await js(
+      `(()=>{const el=document.querySelector('[name=coverAlbum]');el.selectedIndex=1;el.dispatchEvent(new Event('change',{bubbles:true}));})()`,
+    );
+    await visible('.small-grid .ready');
+    await shot('choose-cover');
+    await click('close');
     fakeCloud.delay = 1400;
     const reloaded = reload();
     await wait(350);
@@ -420,10 +443,18 @@ module.exports = async (win, app) => {
     assert.ok(await js("document.querySelectorAll('.audit-list li').length>6"));
     await click('close');
     await click('cover');
-    await click('upload-cover');
-    await files(1);
+    await visible('.small-grid');
+    assert.equal(await js("document.querySelectorAll('.small-grid .snap').length"), 3);
+    assert.equal(
+      await js("!!document.querySelector('dialog input[type=file],dialog [data-action=upload-cover]')"),
+      false,
+    );
+    await shot('choose-album-cover');
+    const newest = data.photos.find((p) => p.id !== cover && p.id !== changed).id;
+    await click('cover-choose', newest);
     await fill({});
-    const newest = (await readCloud()).data.coverId;
+    assert.equal((await readCloud()).data.coverId, newest);
+    assert.equal((await readCloud()).data.photos.length, 3);
     assert.notEqual(newest, changed);
     await click('go', 'logs');
     await click('photos', newest);

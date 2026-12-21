@@ -29,6 +29,7 @@ app.setAppUserModelId(appId);
 let win, tray, store, cloud, icons, schedule, lastDay;
 let quitting = false;
 let downloading = false;
+let savingPhoto = false;
 
 function reveal() {
   if (!win || win.isDestroyed()) return;
@@ -87,11 +88,21 @@ async function invoke(method, args) {
     case 'cloudWrite':
     case 'cloudMediaPut':
     case 'cloudMediaGet':
+    case 'cloudOriginalPut':
     case 'cloudAudit':
     case 'cloudTrack':
     case 'cloudConnect':
       if (testing) throw Error('测试时已禁用网络。');
       return cloud(method, args);
+    case 'cloudOriginalSave':
+      if (testing) throw Error('测试时已禁用网络。');
+      if (savingPhoto) throw Error('正在保存照片，请稍候。');
+      savingPhoto = true;
+      try {
+        return await cloud(method, args);
+      } finally {
+        savingPhoto = false;
+      }
     case 'cloudForget':
     case 'cloudInfo':
       return cloud(method, args);
@@ -150,7 +161,7 @@ async function smoke() {
 async function start() {
   Menu.setApplicationMenu(null);
   store = vault(profile, safeStorage);
-  cloud = cloudClient(store);
+  cloud = cloudClient(store, testing ? profile : app.getPath('downloads'));
   icons = createCoupleIcon({
     root,
     profile,
@@ -216,7 +227,7 @@ async function start() {
   win.webContents.on('will-navigate', (event) => event.preventDefault());
   win.webContents.session.setPermissionRequestHandler((_wc, _perm, respond) => respond(false));
   win.on('close', (event) => {
-    if (!quitting && tray && (schedule?.enabled || downloading)) {
+    if (!quitting && tray && (schedule?.enabled || downloading || savingPhoto)) {
       event.preventDefault();
       win.hide();
     }

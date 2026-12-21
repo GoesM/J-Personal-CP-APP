@@ -3,6 +3,7 @@
 import base64
 import concurrent.futures
 import copy
+import hashlib
 import io
 import json
 import os
@@ -20,6 +21,7 @@ from PIL import Image
 import app
 import manage
 import memories
+import originals
 
 
 MBTI_QUERY = {"QUERY_STRING": "features=mbti"}
@@ -76,6 +78,27 @@ def make_image(width=20, fmt="JPEG"):
 
 def media():
     return {"image": make_image(800), "thumb": make_image(120)}
+
+
+def original_query(index=0, media_id=PHOTO_ID):
+    return {"QUERY_STRING": f"original={media_id}&index={index}"}
+
+
+def chunk(raw, index=0, name="合影.jpg", mime="image/jpeg"):
+    part = raw[index * originals.CHUNK:(index + 1) * originals.CHUNK]
+    return dict(chunk=base64.b64encode(part).decode("ascii"), size=len(raw),
+                sha256=hashlib.sha256(raw).hexdigest(), name=name, mime=mime)
+
+
+def photo_bytes(fmt="JPEG", size=(1600, 800), *, orientation=6):
+    # Synthetic images only. No private files or credentials in fixtures.
+    out = io.BytesIO()
+    mode = "RGB" if fmt == "JPEG" else "RGBA"
+    image = Image.new(mode, size, "blue" if mode == "RGB" else (20, 90, 120, 0))
+    exif = image.getexif()
+    exif[274], exif[270] = orientation, "synthetic metadata"
+    image.save(out, fmt, exif=exif.tobytes())
+    return out.getvalue()
 
 
 def with_photo():
@@ -415,7 +438,9 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(request(self.one, "PUT", value=pair, **MEDIA_QUERY)[:2], (200, {"ok": True}))
         self.assertEqual(request(self.one, "PUT", value=pair, **MEDIA_QUERY)[0], 200)
         self.assertEqual(request(self.two, "PUT", value={**pair, "thumb": make_image()}, **MEDIA_QUERY)[0], 409)
-        self.assertEqual(request(self.two, **MEDIA_QUERY)[1], {"image": pair["image"]})
+        self.assertEqual(request(self.two, **MEDIA_QUERY)[1],
+                         dict(image=pair["image"], name=f"JCP-{PHOTO_ID}.jpg", mime="image/jpeg",
+                              size=len(base64.b64decode(pair["image"])), original=False))
         self.assertEqual(request(self.two, **THUMB_QUERY)[1], {"image": pair["thumb"]})
         self.assertEqual(request(self.one, **AUDIT_QUERY)[1]["items"], [])
 
@@ -540,6 +565,196 @@ class ApiTest(unittest.TestCase):
         for private in ("jcp1.", "下次再来", "阿蓝", "2026-03-22"):
             self.assertNotIn(private, str(rows))
         self.assertEqual(request(self.one, **NEW_QUERY)[1]["revision"], 1)
+
+    def test_migrate_existing_photo_library_without_rewriting(self):
+        self.assertEqual(request(self.one, **original_query())[0], 426)
+        with app.database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            manage.migrate_memories(db)
+        pair, doc = media(), with_photo()
+        self.assertEqual(request(self.one, "PUT", value=pair, **MEDIA_QUERY)[0], 200)
+        self.assertEqual(update(self.one, 0, doc)[0], 200)
+        self.assertEqual(request(self.two, **MEDIA_QUERY)[1], {"image": pair["image"]})
+        self.assertEqual(request(self.one, **original_query())[0], 426)
+
+        def inventory():
+            tables = ("media", "snapshots", "audit", "authors", "photo_refs")
+            with app.database() as db:
+                return [db.execute("SELECT * FROM " + table).fetchall() for table in tables]
+
+        before = inventory()
+        self.assertTrue(manage.migrate(dry_run=True))
+        with app.database() as db:
+            self.assertEqual(memories.schema(db), 1)
+            self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='originals'").fetchone())
+        self.assertTrue(manage.migrate())
+        self.assertFalse(manage.migrate())
+        self.assertEqual(inventory(), before)
+        raw = base64.b64decode(pair["image"])
+        self.assertEqual(request(self.one, **original_query())[1],
+                         {**chunk(raw, name=f"JCP-{PHOTO_ID}.jpg"), "original": False})
+        self.assertEqual(request(self.one, "PUT", value=chunk(raw), **original_query())[0], 409)
+        self.assertEqual(request(self.two, **NEW_QUERY)[1]["data"], doc)
+        self.assertEqual(request(self.two, **THUMB_QUERY)[1]["image"], pair["thumb"])
+
+    def test_original_formats_orientation_metadata_and_transparency(self):
+        manage.migrate()
+        for i, fmt in enumerate(("JPEG", "PNG", "WEBP")):
+            with self.subTest(fmt=fmt):
+                media_id = PHOTO_ID[:-1] + str(i)
+                raw = photo_bytes(fmt, size=(3000, 1200))
+                mime = "image/" + fmt.lower()
+                name = "约会." + ("JPG" if fmt == "JPEG" else fmt.lower())
+                value = chunk(raw, name=name, mime=mime)
+                query = original_query(0, media_id)
+                self.assertEqual(request(self.one, "PUT", value=value, **query)[:2],
+                                 (200, {"ok": True, "complete": True}))
+                self.assertEqual(request(self.two, **query)[1], {**value, "original": True})
+                result = request(self.two, QUERY_STRING="media=" + media_id)[1]
+                view = base64.b64decode(result.pop("image"))
+                self.assertEqual(result, dict(original=True, name=name, mime=mime, size=len(raw)))
+                thumb = request(self.two, QUERY_STRING="thumb=" + media_id)[1]
+                self.assertEqual(set(thumb), {"image"})
+                for preview, edge in ((view, 2560), (base64.b64decode(thumb["image"]), 480)):
+                    with Image.open(io.BytesIO(preview)) as image:
+                        self.assertEqual(image.format, "JPEG")
+                        self.assertLessEqual(max(image.size), edge)
+                        self.assertNotIn(b"synthetic metadata", preview)
+                        self.assertFalse(image.getexif())
+                        if fmt == "JPEG":
+                            self.assertLess(image.width, image.height)
+                        else:
+                            self.assertGreater(min(image.getpixel((10, 10))), 245)
+        self.assertEqual(request(self.one, **AUDIT_QUERY)[1]["items"], [])
+
+    def test_two_part_upload_retry_integrity_and_legacy_bounds(self):
+        manage.migrate()
+        # A real uncompressed PNG > 2 MiB, not a padded placeholder.
+        output = io.BytesIO()
+        Image.new("RGB", (1000, 900), "red").save(output, "PNG", compress_level=0)
+        raw = output.getvalue()
+        self.assertGreater(len(raw), originals.CHUNK)
+        first, second = (chunk(raw, i, "旅行.png", "image/png") for i in (0, 1))
+        query, last = original_query(), original_query(1)
+        self.assertEqual(request(self.one, "PUT", value=second, **last)[0], 409)
+        for _ in range(2):
+            self.assertEqual(request(self.one, "PUT", value=first, **query)[:2],
+                             (200, {"ok": True, "complete": False}))
+        self.assertEqual(request(self.one, **query)[0], 404)
+        self.assertEqual(request(self.two, **MEDIA_QUERY)[0], 404)
+        self.assertEqual(request(self.one, "PUT", value=media(), **MEDIA_QUERY)[0], 409)
+        self.assertEqual(update(self.one, 0, with_photo())[1]["error"], "missing_media")
+        changed = {**first, "chunk": "A" + first["chunk"][1:]}
+        self.assertEqual(request(self.two, "PUT", value=changed, **query)[0], 409)
+        self.assertEqual(request(self.two, "PUT", value={**second, "name": "重命名.png"}, **last)[0], 409)
+        corrupted = {**second, "chunk": "B" + second["chunk"][1:]}
+        self.assertEqual(request(self.two, "PUT", value=corrupted, **last)[1]["error"], "checksum_mismatch")
+        self.assertEqual(request(self.one, **query)[0], 404)
+        for _ in range(2):
+            self.assertEqual(request(self.two, "PUT", value=second, **last)[:2],
+                             (200, {"ok": True, "complete": True}))
+        with app.database() as db:
+            db.execute("UPDATE media SET staged_at=datetime('now','-2 days')")
+        self.assertFalse(request(self.one, "PUT", value=first, **query)[1]["complete"])
+        self.assertEqual(request(self.two, "PUT", value=corrupted, **last)[0], 409)
+        saved = [request(self.one, **q)[1] for q in (query, last)]
+        self.assertEqual(saved, [{**first, "original": True}, {**second, "original": True}])
+        self.assertEqual(b"".join(base64.b64decode(p["chunk"]) for p in saved), raw)
+        self.assertEqual(request(self.one, **original_query(2))[0], 400)
+        self.assertEqual(update(self.one, 0, with_photo())[0], 200)
+        self.assertNotIn("旅行.png", str(request(self.one, **AUDIT_QUERY)[1]))
+        self.assertEqual(request(self.two, "PUT", value=media(), **MEDIA_QUERY)[0], 409)
+
+    def test_original_validation_and_revocation(self):
+        manage.migrate()
+        raw, query = photo_bytes(), original_query()
+        value = chunk(raw)
+        for kwargs in ({"size": False}, {"size": 0}, {"size": len(raw) - 1}, {"name": ""},
+                       {"name": None}, {"mime": "image/gif"}, {"mime": "image/webp"},
+                       {"mime": "image/png"}, {"sha256": "a" * 64}, {"sha256": "F" * 64},
+                       {"other": 1}, {"chunk": []}, {"chunk": "?" + value["chunk"][1:]}):
+            self.assertEqual(request(self.one, "PUT", value={**value, **kwargs}, **query)[0], 400)
+        self.assertEqual(request(self.one, "PUT", value=chunk(b"not a picture"), **query)[0], 400)
+        self.assertEqual(request(self.one, "PUT", value={**value, "size": 50 * 1024 * 1024 + 1},
+                                 **query)[0], 413)
+        with patch.dict(originals.PIXELS, JPEG=200):
+            self.assertEqual(request(self.one, "PUT", value=value, **query)[0], 422)
+        for index in ("25", "01", "-1", "0&unsafe=1", ""):
+            self.assertEqual(request(self.one, **original_query(index))[0], 400)
+        self.assertEqual(request(self.two, **MEDIA_QUERY)[0], 404)
+        original_previews = originals.previews
+
+        def revoke(*args):
+            manage.revoke("windows")
+            return original_previews(*args)
+
+        with patch.object(originals, "previews", side_effect=revoke):
+            self.assertEqual(request(self.one, "PUT", value=value, **query)[0], 401)
+        self.assertEqual(request(self.two, **query)[0], 404)
+        self.assertEqual(request(self.two, "PUT", value=value, **query)[0], 200)
+        self.assertEqual(request(self.one, **query)[0], 401)
+        self.assertEqual(request(None, **query)[0], 401)
+        self.assertEqual(request(self.one, "PUT", value=value, **query)[0], 401)
+
+    def test_safe_filename_and_legacy_multipart_download(self):
+        self.assertEqual(originals.safe_name(r"..\photos\CON.JPG", "image/jpeg"), "_CON.JPG")
+        self.assertEqual(originals.safe_name("../../../a:b.exe", "image/png"), "a_b.png")
+        self.assertEqual(originals.safe_name("中文照片.jpeg", "image/jpeg"), "中文照片.jpeg")
+        self.assertEqual(originals.safe_name("\u202e测试?.jpg", "image/webp"), "_测试_.webp")
+        long = originals.safe_name("旅" * 200 + ".jpg", "image/jpeg")
+        self.assertLessEqual(len(long.encode("utf-8")), 180)
+        self.assertTrue(long.endswith(".jpg"))
+        manage.migrate()
+        # Lower only this test's split threshold for the pre-upgrade image.
+        pair = media()
+        raw = base64.b64decode(pair["image"])
+        self.assertEqual(request(self.one, "PUT", value=pair, **MEDIA_QUERY)[0], 200)
+        with patch.object(originals, "CHUNK", len(raw) - 1):
+            parts = [request(self.two, **original_query(i))[1] for i in range(2)]
+        self.assertEqual(b"".join(base64.b64decode(row["chunk"]) for row in parts), raw)
+        for row in parts:
+            self.assertFalse(row["original"])
+            self.assertEqual(row["sha256"], hashlib.sha256(raw).hexdigest())
+
+    def test_original_expiry_backup_restore_and_cascade(self):
+        manage.migrate()
+        raw = photo_bytes()
+        with patch.object(originals, "CHUNK", len(raw) - 1):
+            self.assertEqual(request(self.one, "PUT", value=chunk(raw), **original_query())[0], 200)
+            with app.database() as db:
+                db.execute("UPDATE originals SET staged_at=datetime('now','-2 days')")
+            self.assertEqual(manage.cleanup(), 1)
+            self.assertEqual(request(self.one, "PUT", value=chunk(raw, 1), **original_query(1))[0], 409)
+        doc = with_photo()
+        value = chunk(raw)
+        self.assertEqual(request(self.one, "PUT", value=value, **original_query())[0], 200)
+        removed = {**doc, "photos": [], "coverId": ""}
+        with patch.object(app, "KEEP_REVISIONS", 2):
+            self.assertEqual(update(self.one, 0, doc)[0], 200)
+            self.assertEqual(update(self.one, 1, removed)[0], 200)
+            with app.database() as db:
+                db.execute("UPDATE media SET staged_at=datetime('now','-2 days')")
+                db.execute("UPDATE originals SET staged_at=datetime('now','-2 days')")
+                target = self.directory / "copy"
+                target.mkdir()
+                backup = sqlite3.connect(target / "jcp.sqlite3")
+                try:
+                    db.backup(backup)
+                finally:
+                    backup.close()
+            self.assertEqual(manage.cleanup(), 0)
+            self.assertEqual(update(self.one, 2, removed)[0], 200)
+            self.assertEqual(request(self.two, **original_query())[0], 404)
+            with app.database() as db:
+                self.assertFalse(db.execute("SELECT 1 FROM original_chunks").fetchone())
+                self.assertFalse(db.execute("SELECT 1 FROM originals").fetchone())
+            self.assertEqual(request(self.one, "PUT", value=value, **original_query())[0], 409)
+            with patch.dict(os.environ, JCP_DATA_DIR=str(target)):
+                self.assertEqual(manage.restore(1, 2), 3)
+                self.assertEqual(request(self.two, **original_query())[1], {**value, "original": True})
+                self.assertEqual(request(self.one, **NEW_QUERY)[1]["data"], doc)
+                with app.database() as db:
+                    self.assertFalse(db.execute("PRAGMA foreign_key_check").fetchall())
 
 
 if __name__ == "__main__":

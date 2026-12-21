@@ -10,6 +10,7 @@ import sys
 
 import app
 import memories
+import originals
 
 
 def initialize():
@@ -38,29 +39,37 @@ def initialize():
         """, (app.encode(empty),))
 
 
+def migrate_memories(db):
+    history = db.execute("SELECT revision,created_at FROM snapshots ORDER BY revision").fetchall()
+    if not history:
+        raise ValueError("No snapshots.")
+    memories.create_tables(db)
+    previous, last = {}, None
+    for revision, stamp in history:
+        data = app.read_snapshot(db, revision)
+        app.validate(data)
+        memories.convert(data)
+        app.validate(data, expanded=True)
+        memories.record_authors(db, previous, data, "male")
+        contiguous = last is not None and revision == last + 1
+        memories.audit_changes(db, previous if contiguous else {}, data, "male",
+                               at=stamp, imported=not contiguous)
+        db.execute("UPDATE snapshots SET document=? WHERE revision=?", (app.encode(data), revision))
+        previous, last = data, revision
+    db.execute("PRAGMA user_version=1")
+
+
 def migrate(*, dry_run=False):
-    """Transform all retained snapshots atomically, preserving revisions/times."""
+    """Upgrade deltas in one transaction. Existing media and history stay intact."""
     with app.database() as db:
         db.execute("BEGIN IMMEDIATE")
-        if memories.enabled(db):
+        version = memories.schema(db)
+        if version == 2:
             return False
-        history = db.execute("SELECT revision,created_at FROM snapshots ORDER BY revision").fetchall()
-        if not history:
-            raise ValueError("No snapshots.")
-        memories.create_tables(db)
-        previous, last = {}, None
-        for revision, stamp in history:
-            data = app.read_snapshot(db, revision)
-            app.validate(data)
-            memories.convert(data)
-            app.validate(data, expanded=True)
-            memories.record_authors(db, previous, data, "male")
-            contiguous = last is not None and revision == last + 1
-            memories.audit_changes(db, previous if contiguous else {}, data, "male",
-                                   at=stamp, imported=not contiguous)
-            db.execute("UPDATE snapshots SET document=? WHERE revision=?", (app.encode(data), revision))
-            previous, last = data, revision
-        db.execute("PRAGMA user_version=1")
+        if version == 0:
+            migrate_memories(db)
+        originals.create_tables(db)
+        db.execute("PRAGMA user_version=2")
         if dry_run:
             db.rollback()
         return True
@@ -112,7 +121,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Initialize the database without resetting existing records")
-    migration = commands.add_parser("migrate", help="Enable albums, diaries, attribution and audit history")
+    migration = commands.add_parser("migrate", help="Enable albums, attribution, audit history and originals")
     migration.add_argument("--dry-run", action="store_true", help="Validate and roll back all changes")
     commands.add_parser("cleanup", help="Remove unreferenced media older than one day")
     commands.add_parser("issue", help="Write a new secret to stdout ONCE").add_argument("label")

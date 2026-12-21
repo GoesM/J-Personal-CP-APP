@@ -12,6 +12,13 @@ const source = 'GoesM/J-Personal-CP-APP';
 const maxPackage = 512 * 1024 * 1024;
 const maxWrite = 4 * 1024 * 1024;
 const maxRead = 5 * 1024 * 1024;
+const partSize = 2 * 1024 * 1024;
+const maxOriginal = 50 * 1024 * 1024;
+const photoTypes = new Map([
+  ['image/jpeg', ['.jpg', '.jpeg']],
+  ['image/png', ['.png']],
+  ['image/webp', ['.webp']],
+]);
 
 // Only the main process sees the stored token. No IPC operation returns it.
 function vault(directory, encryption) {
@@ -102,16 +109,77 @@ function pinnedConnection(endpoint, pin, signal) {
 const validRevision = (v) => Number.isSafeInteger(v) && v >= 0;
 const validImage = (v) =>
   typeof v === 'string' && v.length % 4 === 0 && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(v);
-const validId = (id) =>
-  typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+const validId = (id) => typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+
+// A remote filename is a label only. Never use it as a path or let it
+// choose an executable extension, an alternate data stream or a DOS device.
+function photoName(name, mime) {
+  const leaf = name
+    .split(/[\\/]/)
+    .at(-1)
+    .replace(/[<>:"|?*\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '_')
+    .replace(/^[.\s]+|[.\s]+$/g, '');
+  const extensions = photoTypes.get(mime);
+  const raw = path.win32.extname(leaf);
+  const ext = extensions.includes(raw.toLowerCase()) ? raw : extensions[0];
+  let stem = leaf.slice(0, leaf.length - raw.length).replace(/[.\s]+$/g, '') || 'JCP';
+  if (/^(?:con|prn|aux|nul|conin\$|conout\$|clock\$|(?:com|lpt)[0-9¹²³]) *(?:\.|$)/i.test(stem))
+    stem = '_' + stem;
+  const chars = Array.from(stem);
+  while (Buffer.byteLength(chars.join('') + ext) > 180) chars.pop();
+  return chars.join('').replace(/[.\s]+$/g, '') + ext;
+}
+
+function photoInfo(value) {
+  const { size, mime, name } = value;
+  if (!Number.isSafeInteger(size) || size < 1 || size > maxOriginal)
+    throw Error('照片大小无效，请选择 50 MiB 以内的照片。');
+  if (
+    !photoTypes.has(mime) ||
+    typeof name !== 'string' ||
+    !name.trim() ||
+    !name.isWellFormed() ||
+    Buffer.byteLength(name) > 180
+  )
+    throw Error('照片名称或格式无效，请选择 JPG、PNG 或 WebP。');
+  return { size, name: photoName(name, mime), mime };
+}
+
+function originalPart(value, index) {
+  const info = photoInfo(value);
+  const { chunk, sha256 } = value;
+  const length = Math.min(partSize, info.size - index * partSize);
+  if (typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256))
+    throw Error('照片的 SHA-256 校验值无效。');
+  if (length <= 0 || typeof chunk !== 'string' || chunk.length !== Math.ceil(length / 3) * 4)
+    throw Error('原图分片长度与照片大小不符。');
+  const bytes = Buffer.from(chunk, 'base64');
+  if (bytes.length !== length || bytes.toString('base64') !== chunk) throw Error('原图分片编码无效。');
+  if (index === 0) {
+    const matches = {
+      'image/jpeg': bytes.length > 4 && bytes.subarray(0, 3).toString('hex') === 'ffd8ff',
+      'image/png': bytes.subarray(0, 16).toString('hex') === '89504e470d0a1a0a0000000d49484452',
+      'image/webp':
+        bytes.toString('latin1', 0, 4) === 'RIFF' &&
+        bytes.toString('latin1', 8, 12) === 'WEBP' &&
+        bytes.readUInt32LE(4) + 8 <= info.size &&
+        ['VP8 ', 'VP8L', 'VP8X'].includes(bytes.toString('latin1', 12, 16)),
+    };
+    if (!matches[info.mime]) throw Error('原图内容与声明的照片格式不符。');
+  }
+  return { ...info, sha256, bytes };
+}
 
 // Only validated IDs and page cursors may be included in URLs. Build bodies
 // field by field to avoid sending UI-only state or unrelated credentials.
 function cloudRequest(method, args = {}) {
-  const { revision, data, actor, action, id, image, thumb, before } = args;
+  const { revision, data, actor, action, id, image, thumb, before, index } = args;
   if ((method === 'cloudWrite' || method === 'cloudTrack') && actor !== 'male' && actor !== 'female')
     throw Error('请先选择本机身份。');
-  if ((method === 'cloudMediaGet' || method === 'cloudMediaPut') && !validId(id))
+  if (
+    ['cloudMediaGet', 'cloudMediaPut', 'cloudOriginalPut', 'cloudOriginalSave'].includes(method) &&
+    !validId(id)
+  )
     throw Error('照片编号无效。');
   switch (method) {
     case 'cloudConnect':
@@ -128,6 +196,14 @@ function cloudRequest(method, args = {}) {
     case 'cloudMediaGet':
       if (typeof thumb !== 'boolean') throw Error('照片读取参数无效。');
       return { query: (thumb ? 'thumb=' : 'media=') + id };
+    case 'cloudOriginalPut':
+    case 'cloudOriginalSave': {
+      if (!validRevision(index) || index >= maxOriginal / partSize) throw Error('原图分片编号无效。');
+      const query = 'original=' + id + '&index=' + index;
+      if (method === 'cloudOriginalSave') return { query };
+      const { size, sha256, name, mime } = originalPart(args, index);
+      return { query, payload: { chunk: args.chunk, size, sha256, name, mime } };
+    }
     case 'cloudAudit':
       if (!validRevision(before)) throw Error('记录页码无效。');
       return { query: 'audit=' + before };
@@ -139,7 +215,7 @@ function cloudRequest(method, args = {}) {
   }
 }
 
-function cloudResponse(method, result) {
+function cloudResponse(method, result, args) {
   switch (method) {
     case 'cloudMediaPut':
     case 'cloudTrack':
@@ -147,7 +223,21 @@ function cloudResponse(method, result) {
       return { ok: true };
     case 'cloudMediaGet':
       if (!validImage(result?.image)) throw Error();
+      if (!args.thumb && Object.hasOwn(result, 'original')) {
+        if (typeof result.original !== 'boolean' || (!result.original && result.mime !== 'image/jpeg'))
+          throw Error();
+        return { image: result.image, original: result.original, ...photoInfo(result) };
+      }
       return { image: result.image };
+    case 'cloudOriginalPut': {
+      const final = (args.index + 1) * partSize >= args.size;
+      if (result?.ok !== true || result.complete !== final) throw Error();
+      return { ok: true, complete: result.complete };
+    }
+    case 'cloudOriginalSave':
+      if (typeof result?.original !== 'boolean' || (!result.original && result.mime !== 'image/jpeg'))
+        throw Error();
+      return { ...originalPart(result, args.index), original: result.original };
     case 'cloudAudit':
       if (!Array.isArray(result?.items) || typeof result.more !== 'boolean') throw Error();
       return { items: result.items, more: result.more };
@@ -207,7 +297,13 @@ async function exchange(config, method, args) {
     const status = response.statusCode;
     if (status === 304 && method === 'cloudRead' && revision !== undefined) return null;
     if (status === 401 || status === 403) throw Error('UNAUTHORIZED');
-    if (status === 404 && method === 'cloudMediaGet') throw Error('云端未找到这张照片。');
+    if (status === 404 && (method === 'cloudMediaGet' || method === 'cloudOriginalSave'))
+      throw Error('云端未找到这张照片。');
+    if (status === 400 && method === 'cloudOriginalPut')
+      throw Error('原图未通过服务器校验，请重新选择照片。');
+    if (status === 409 && method === 'cloudOriginalPut') throw Error('原图分片冲突，请重新选择照片后重试。');
+    if (status === 422 && method === 'cloudOriginalPut')
+      throw Error('原图无法处理，请核对照片格式和分辨率。');
     if (status === 409) throw Error('CONFLICT');
     if (status === 400 || status === 422) throw Error('数据未通过服务器校验，请核对记录格式。');
     if (status === 413) throw Error('数据过大，无法保存。');
@@ -222,8 +318,10 @@ async function exchange(config, method, args) {
         if (bytes > maxRead) throw Error();
         chunks.push(chunk);
       }
-      return cloudResponse(method, JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      return cloudResponse(method, JSON.parse(Buffer.concat(chunks).toString('utf8')), args);
     } catch {
+      if (method === 'cloudOriginalPut' || method === 'cloudOriginalSave')
+        throw Error('服务器返回的原图分片信息不完整或格式不符。');
       throw Error('云端数据不完整或超过 5 MiB，请检查服务。');
     }
   } finally {
@@ -231,7 +329,44 @@ async function exchange(config, method, args) {
   }
 }
 
-function cloudClient(store) {
+async function saveOriginal(config, id, directory) {
+  if (!directory || !path.isAbsolute(directory)) throw Error('无法访问下载目录。');
+  // Keep one bounded buffer. Do not persist any bytes until the digest of
+  // the whole file matches, even if the last response is interrupted.
+  const { bytes, ...info } = await exchange(config, 'cloudOriginalSave', { id, index: 0 });
+  const file = Buffer.alloc(info.size);
+  bytes.copy(file);
+  for (let index = 1; index * partSize < info.size; index++) {
+    const part = await exchange(config, 'cloudOriginalSave', { id, index });
+    if (Object.keys(info).some((key) => part[key] !== info[key]))
+      throw Error('原图分片信息不一致，请重新下载。');
+    part.bytes.copy(file, index * partSize);
+  }
+  if (createHash('sha256').update(file).digest('hex') !== info.sha256)
+    throw Error('照片 SHA-256 校验失败，未保存文件。');
+
+  // Stage in the OS downloads directory, never a renderer path. Only a
+  // verified, completely written source is eligible for exclusive copying.
+  const temp = path.join(directory, '.' + randomUUID() + '.part');
+  let handle;
+  try {
+    handle = await fs.promises.open(temp, 'wx', 0o600);
+    try {
+      await handle.writeFile(file);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    const saved = await copyNew(temp, directory, info.name);
+    return { ok: true, name: path.basename(saved), original: info.original };
+  } catch {
+    throw Error('保存照片失败，请检查下载目录权限、同名文件和剩余空间。');
+  } finally {
+    if (handle) await fs.promises.rm(temp, { force: true }).catch(() => {});
+  }
+}
+
+function cloudClient(store, downloads) {
   // Serialize connection changes with writes so one device never combines
   // the previous server's URL with the new server's credential.
   let queue = Promise.resolve();
@@ -250,7 +385,9 @@ function cloudClient(store) {
     const stored = store.read('cloud');
     if (method === 'cloudInfo') return stored ? { url: cloudConfig(stored).url } : null;
     if (!stored) throw Error('UNAUTHORIZED');
-    return exchange(cloudConfig(stored), method, args);
+    const config = cloudConfig(stored);
+    if (method === 'cloudOriginalSave') return saveOriginal(config, args.id, downloads);
+    return exchange(config, method, args);
   }
   return (method, args = {}) => {
     const result = queue.then(() => invoke(method, args));
@@ -281,6 +418,22 @@ async function latest(fetch) {
   if (status === 404) throw Error('暂未找到正式发布版本。');
   if (status !== 200 || data.draft || data.prerelease) throw Error('暂时无法获取正式版信息，请稍后再试。');
   return data;
+}
+
+// COPYFILE_EXCL also protects against a same-name file created by another
+// process after we chose a candidate. Never check-then-overwrite.
+async function copyNew(temp, directory, name) {
+  const { name: stem, ext } = path.parse(name);
+  for (let index = 0; index < 100; index++) {
+    const file = path.join(directory, index ? stem + ' (' + index + ')' + ext : name);
+    try {
+      await fs.promises.copyFile(temp, file, fs.constants.COPYFILE_EXCL);
+      return file;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw Error('保存失败，请检查下载目录权限和剩余空间。');
+    }
+  }
+  throw Error('同名文件过多，请整理下载目录后重试。');
 }
 
 async function download(fetch, directory, { version, sha256 }) {
@@ -326,17 +479,7 @@ async function download(fetch, directory, { version, sha256 }) {
       fs.createWriteStream(temp, { flags: 'wx' }),
     );
     if (!size || hash.digest('hex') !== sha256.toLowerCase()) throw Error('安装包校验失败，请重新下载。');
-    // Use exclusive creation even if a previous download has the same version.
-    for (let index = 0; index < 100; index++) {
-      const file = path.join(directory, index ? name.slice(0, -4) + ' (' + index + ').zip' : name);
-      try {
-        await fs.promises.copyFile(temp, file, fs.constants.COPYFILE_EXCL);
-        return file;
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw Error('保存失败，请检查下载目录权限和剩余空间。');
-      }
-    }
-    throw Error('同名文件过多，请整理下载目录后重试。');
+    return await copyNew(temp, directory, name);
   } finally {
     await fs.promises.rm(temp, { force: true });
   }

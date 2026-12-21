@@ -33,6 +33,30 @@ function ico(pngs) {
   return Buffer.concat([directory, ...pngs]);
 }
 
+// Start with the full-body poses in the design library. Only the people
+// move. The gradient always fills the complete launcher mask.
+function launcherSvg(library, male, female, platform) {
+  const android = platform === 'android';
+  const svg = library.svg(male, female, { close: false, square: android, stars: true });
+  const start = svg.indexOf('<ellipse');
+  if (start < 0 || !svg.endsWith('</svg>')) throw Error('请核对设计库的全身图标结构');
+  const people = svg.slice(start, -6);
+  // Leave the lower-left Windows shortcut badge clear of the figures.
+  // On Android all 16 poses fit the safe circle inside the adaptive mask.
+  const frame = android
+    ? 'translate(128 128) scale(.81) translate(-128 -128)'
+    : platform === 'windows'
+      ? 'translate(128 94) scale(.85) translate(-128 -126)'
+      : 'translate(128 128) scale(.98) translate(-128 -126)';
+  const heart =
+    platform === 'windows'
+      ? '<path fill="white" d="M128 229 C121 223 106 214 106 203 A11.5 11.5 0 0 1 128 199 A11.5 11.5 0 0 1 150 203 C150 214 135 223 128 229Z"/>'
+      : '';
+  return (
+    svg.slice(0, start) + '<g id="figures" transform="' + frame + '">' + people + '</g>' + heart + '</svg>'
+  );
+}
+
 function prepareCouples() {
   const design = path.resolve(process.env.J_COUPLE_DESIGN || '../J人形象设计');
   const entry = path.join(design, 'src/couple-icons.js');
@@ -58,14 +82,15 @@ function prepareCouples() {
     for (const female of types) {
       // The design gallery groups unordered pairs. Always use the ordered renderer.
       const key = (male + '_' + female).toLowerCase();
-      const svg = library.svg(male, female, { close: true, stars: true });
+      const svg = launcherSvg(library, male, female, 'preview');
       if (!svg.includes('<title>' + male + ' × ' + female + '</title>')) throw Error('图标左右顺序异常');
       fs.writeFileSync('dist/mbti/' + key + '.svg', svg);
       // Android applies its own launcher mask. Do not bake a second rounded mask into the artwork.
-      const square = library.svg(male, female, { close: true, square: true, stars: true });
-      digest.update(svg).update(square);
+      const square = launcherSvg(library, male, female, 'android');
+      const windows = launcherSvg(library, male, female, 'windows');
+      digest.update(svg).update(square).update(windows);
       pairs.push({
-        svg,
+        svg: windows,
         square,
         win: 'env/mbti/windows/' + key + '.ico',
         android: 'env/mbti/android/' + key + '.png',
@@ -83,4 +108,4 @@ function prepareCouples() {
   fs.writeFileSync(marker, fingerprint);
 }
 
-module.exports = { ico, prepareCouples };
+module.exports = { ico, prepareCouples, launcherSvg };

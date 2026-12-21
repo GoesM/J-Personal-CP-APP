@@ -93,7 +93,9 @@ final class Cloud {
             double n = ((Number) value).doubleValue();
             if (n >= 0 && n <= 9007199254740991L && n == (long) n) return (long) n;
         }
-        throw new IOException("revision".equals(field) ? "云端版本号无效。" : "记录页码无效。");
+        if ("revision".equals(field)) throw new IOException("云端版本号无效。");
+        if ("before".equals(field)) throw new IOException("记录页码无效。");
+        throw new IOException("照片大小或分片编号无效。");
     }
 
     private static String actor(JSONObject args) throws IOException {
@@ -112,14 +114,68 @@ final class Cloud {
         return value instanceof String && ((String) value).length() % 4 == 0 && JPEG.matcher((String) value).matches();
     }
 
-    private static JSONObject response(String method, JSONObject result) throws Exception {
+    private static String string(JSONObject source, String field) throws IOException {
+        Object value = source.opt(field);
+        if (value instanceof String) return (String) value;
+        throw new IOException("照片信息不完整，请重试。");
+    }
+
+    private static boolean originalFlag(JSONObject source) throws IOException {
+        Object value = source.opt("original");
+        if (!(value instanceof Boolean)) throw new IOException("无法确认照片版本。");
+        return (Boolean) value;
+    }
+
+    private static OriginalPhoto metadata(String id, JSONObject source, boolean original) throws IOException {
+        return new OriginalPhoto(id, number(source, "size"), string(source, "name"), string(source, "mime"),
+            string(source, "sha256"), original);
+    }
+
+    private static String originalQuery(String id, long index) {
+        return "original=" + id + "&index=" + index;
+    }
+
+    // Read all parts on the cloud queue with one immutable set of credentials.
+    // The internal part response never crosses the WebView bridge.
+    static OriginalPhoto downloadOriginal(Vault vault, JSONObject args, File file) throws Exception {
+        JSONObject stored = vault.cloud();
+        if (stored == null) throw new IOException("UNAUTHORIZED");
+        Cloud client = new Cloud(stored);
+        String id = mediaId(args);
+        OriginalPhoto first = null;
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            for (int index = 0; first == null || index < first.parts; index++) {
+                JSONObject part = client.request("cloudOriginalSave", originalQuery(id, index), null, -1);
+                OriginalPhoto photo = metadata(id, part, originalFlag(part));
+                if (first == null) first = photo;
+                else first.checkSame(photo);
+                out.write(photo.decode(index, string(part, "chunk")));
+            }
+        }
+        first.verify(file);
+        return first;
+    }
+
+    private static JSONObject response(String method, JSONObject args, JSONObject result) throws Exception {
         switch (method) {
+            case "cloudOriginalPut":
+                if (!Boolean.TRUE.equals(result.opt("ok")) || !(result.opt("complete") instanceof Boolean))
+                    throw new JSONException("complete");
+                return new JSONObject().put("ok", true).put("complete", result.get("complete"));
             case "cloudMediaPut": case "cloudTrack":
                 if (!Boolean.TRUE.equals(result.opt("ok"))) throw new JSONException("ok");
                 return new JSONObject().put("ok", true);
             case "cloudMediaGet":
                 if (!jpeg(result.opt("image"))) throw new JSONException("image");
-                return new JSONObject().put("image", result.get("image"));
+                JSONObject preview = new JSONObject().put("image", result.get("image"));
+                if (!args.getBoolean("thumb") && result.has("original")) {
+                    String mime = string(result, "mime");
+                    String name = OriginalPhoto.safeName(mediaId(args), string(result, "name"), mime);
+                    long size = number(result, "size");
+                    if (size < 1 || size > OriginalPhoto.MAX) throw new JSONException("size");
+                    preview.put("original", originalFlag(result)).put("size", size).put("name", name).put("mime", mime);
+                }
+                return preview;
             case "cloudAudit":
                 if (!(result.opt("more") instanceof Boolean)) throw new JSONException("more");
                 return new JSONObject().put("items", result.getJSONArray("items")).put("more", result.get("more"));
@@ -153,6 +209,18 @@ final class Cloud {
                 body = ("{\"image\":\"" + args.getString("image") + "\",\"thumb\":\"" +
                     args.getString("thumb") + "\"}").getBytes(UTF_8);
                 break;
+            case "cloudOriginalPut":
+                String id = mediaId(args);
+                long index = number(args, "index");
+                OriginalPhoto photo = metadata(id, args, true);
+                String chunk = string(args, "chunk");
+                photo.decode(index, chunk);
+                query = originalQuery(id, index);
+                // Leave validated base64 unescaped, even for an all-0xff part.
+                body = ("{\"chunk\":\"" + chunk + "\",\"size\":" + photo.size +
+                    ",\"sha256\":\"" + photo.sha256 + "\",\"name\":" + JSONObject.quote(photo.name) +
+                    ",\"mime\":" + JSONObject.quote(photo.mime) + "}").getBytes(UTF_8);
+                break;
             case "cloudAudit":
                 query = "audit=" + number(args, "before");
                 break;
@@ -165,6 +233,15 @@ final class Cloud {
                 break;
             default: throw new IOException("未知操作。");
         }
+        JSONObject result = request(method, query, body, rev);
+        try {
+            return result == null ? null : response(method, args, result);
+        } catch (JSONException e) {
+            throw new IOException("云端数据不完整，请检查服务。");
+        }
+    }
+
+    private JSONObject request(String method, String query, byte[] body, long rev) throws Exception {
         if (body != null && body.length > MAX_WRITE) throw new IOException("数据超过 4 MiB，无法保存。");
         HttpsURLConnection http = (HttpsURLConnection) new URL(url + "/v1/data?" + query).openConnection();
         int status;
@@ -196,7 +273,7 @@ final class Cloud {
                         if (out.size() + n > MAX_READ) throw new JSONException("size");
                         out.write(buffer, 0, n);
                     }
-                    return response(method, new JSONObject(out.toString("UTF-8")));
+                    return new JSONObject(out.toString("UTF-8"));
                 }
             }
         } catch (SSLException | GeneralSecurityException e) {
@@ -210,7 +287,8 @@ final class Cloud {
         }
         if (status == 304 && rev >= 0) return null;
         if (status == 401 || status == 403) throw new IOException("UNAUTHORIZED");
-        if (status == 404 && "cloudMediaGet".equals(method)) throw new IOException("云端未找到这张照片。");
+        if (status == 404 && ("cloudMediaGet".equals(method) || "cloudOriginalSave".equals(method)))
+            throw new IOException("云端未找到这张照片。");
         if (status == 409) throw new IOException("CONFLICT");
         if (status == 400 || status == 422) throw new IOException("数据未通过服务器校验，请核对记录格式。");
         if (status == 413) throw new IOException("数据过大，无法保存。");

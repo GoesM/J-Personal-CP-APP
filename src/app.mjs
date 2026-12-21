@@ -1,3 +1,4 @@
+import { fileSize } from './original.mjs';
 import { call } from './bridge.mjs';
 import { iconPath, iconKey, createIconUpdater } from './mbti.mjs';
 import { picker, updatePicker, changePicker } from './mbti-ui.mjs';
@@ -14,6 +15,7 @@ import {
   uploadBody,
   tagFields,
   chooseCover,
+  coverGrid,
 } from './book.mjs';
 import { validate, removeRecord } from './sync.mjs';
 import { showCloud, resolveConflict } from './cloud-ui.mjs';
@@ -81,7 +83,7 @@ async function cacheCover() {
   }
   if (local.cover?.id === id && local.cover.url === url) return;
   await writeLocal({ cover: null });
-  const image = await library.read(id, true);
+  const { image } = await library.read(id, true);
   if (state.url === url && state.data.coverId === id) await writeLocal({ cover: { id, url, image } });
 }
 const render = () => {
@@ -421,7 +423,7 @@ function edit(kind, id = '', seed = {}) {
       body = '<div class="tag-photo">' + photo(id) + '</div>' + tagFields(data, v);
       break;
     case 'upload':
-      body = uploadBody(data, v, v.asCover);
+      body = uploadBody(data, v);
       break;
     case 'albums':
       body = field(
@@ -436,7 +438,8 @@ function edit(kind, id = '', seed = {}) {
   modal(
     (id ? '编辑' : kind === 'events' || kind === 'activities' ? '添加' : '') + labels[kind],
     body,
-    (id ? btn('remove', '删除', 'Trash2', 'danger', id) : btn('close', '取消', null, 'plain')) + submit(),
+    (id ? btn('remove', '删除', 'Trash2', 'danger', id) : btn('close', '取消', null, 'plain')) +
+      (kind === 'upload' ? submit('上传原图') : submit()),
     kind,
   );
   dialog.querySelector('form').dataset.id = id;
@@ -552,7 +555,6 @@ async function persist(form) {
       const metadata = readTags();
       const ids = await library.upload(form);
       data.photos.push(...ids.map((id) => ({ id, ...metadata })));
-      if (has('asCover')) data.coverId = ids[0];
       break;
     }
     case 'photos':
@@ -681,7 +683,9 @@ function openPhoto(id) {
       actorName(p.author) +
       ' 上传' +
       (data.coverId === id ? ' · 首页合照' : '') +
-      '</small></div>',
+      '</small></div><div class="original-row"><div><b>正在读取照片信息…</b><small></small></div>' +
+      btn('save-photo', '下载原图', 'Download', 'soft', id) +
+      '</div>',
     '<div class="viewer-controls">' +
       btn('remove', '删除', 'Trash2', 'danger', id) +
       btn('edit-photo', '编辑标签', 'Pencil', 'soft', id) +
@@ -691,6 +695,55 @@ function openPhoto(id) {
       '</div>',
     'photos',
   );
+  const panel = dialog.querySelector('.original-row');
+  const button = panel.querySelector('button');
+  button.disabled = true;
+  library
+    .read(id, false)
+    .then((info) => {
+      if (!panel.isConnected) return;
+      if (typeof info.original !== 'boolean') {
+        panel.querySelector('b').textContent = '旧版服务器';
+        panel.querySelector('small').textContent = '升级服务器后可下载';
+        button.hidden = true;
+        return;
+      }
+      panel.querySelector('b').textContent = info.original
+        ? '原图 · ' + fileSize(info.size)
+        : '旧版照片 · ' + fileSize(info.size);
+      panel.querySelector('small').textContent = info.original ? info.name : '仅保存了旧版上传的 JPEG';
+      if (!info.original) button.innerHTML = icon('Download', 17) + '下载照片';
+      button.disabled = false;
+    })
+    .catch(() => {
+      if (!panel.isConnected) return;
+      panel.querySelector('b').textContent = '照片信息加载失败';
+      button.innerHTML = icon('RefreshCw', 17) + '重试';
+      button.dataset.action = 'photos';
+      button.disabled = false;
+    });
+}
+async function savePhoto(id, button) {
+  const html = button.innerHTML;
+  const panel = button.closest('.original-row');
+  busy = true;
+  button.disabled = true;
+  button.innerHTML = icon('Download', 17) + '下载中…';
+  button.form.querySelector('.error').textContent = '';
+  try {
+    const result = await call('cloudOriginalSave', { id });
+    if (result?.cancelled) return;
+    if (!result?.ok) throw Error('没有收到照片保存结果。');
+    const target = window.cp.platform === 'windows' ? '已保存到下载文件夹' : '已保存到本机';
+    panel.querySelector('small').textContent = target + ' · ' + result.name;
+    toast(target);
+  } catch (error) {
+    throw error.message === 'UNAUTHORIZED' ? failed(error) : error;
+  } finally {
+    button.innerHTML = html;
+    button.disabled = false;
+    busy = false;
+  }
 }
 function editCover(id = '') {
   modal(
@@ -780,6 +833,8 @@ async function action(a, id, button) {
       return edit('upload', '', { date: d });
     case 'photos':
       return openPhoto(id);
+    case 'save-photo':
+      return savePhoto(id, button);
     case 'read-diary': {
       const entry = find('logs', id);
       return modal(
@@ -809,8 +864,6 @@ async function action(a, id, button) {
     case 'cover-choose':
     case 'clear-cover':
       return editCover(id);
-    case 'upload-cover':
-      return edit('upload', '', { asCover: true });
     case 'go':
       return go(id);
     case 'close':
@@ -972,6 +1025,13 @@ dialog.addEventListener('submit', async (event) => {
 });
 dialog.addEventListener('change', (event) => {
   const el = event.target;
+  if (el.name === 'coverAlbum') {
+    const grid = el.form.querySelector('.small-grid');
+    grid.innerHTML = coverGrid(state.data, el.value);
+    grid.scrollTop = 0;
+    library.paint(grid);
+    return;
+  }
   if (el.name === 'pictures') {
     try {
       selectFiles(el);
