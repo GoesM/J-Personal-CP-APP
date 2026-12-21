@@ -1,8 +1,10 @@
-import { validate, merge } from './sync.mjs';
+import { validate, merge, toMemories } from './sync.mjs';
 
 export const isEmpty = (data) =>
   !Object.keys(data.profile).length &&
-  ['events', 'cycles', 'activities', 'logs'].every((k) => data[k].length === 0);
+  ['events', 'cycles', 'activities', 'logs'].every((k) => data[k].length === 0) &&
+  !data.albums?.length &&
+  !data.photos?.length;
 
 export function snapshot(value) {
   if (!Number.isSafeInteger(value?.revision) || value.revision < 0)
@@ -10,14 +12,21 @@ export function snapshot(value) {
   return { revision: value.revision, data: validate(value.data) };
 }
 
+async function writeDocument(call, pending) {
+  const saved = snapshot(await call('cloudWrite', pending));
+  if (saved.revision <= pending.revision) throw Error('服务器未确认新的数据版本。');
+  if (pending.data.albums && !saved.data.albums)
+    throw Error('服务器未返回相册数据，请核对服务器版本后重新加载。');
+  return saved;
+}
+
 export async function saveDocument(call, base, desired, resolve) {
   validate(desired);
+  if (base.data.albums && !desired.albums) throw Error('相册数据缺失，请重新加载后再保存。');
   let pending = { revision: base.revision, data: desired };
   for (let i = 0; i < 3; i++) {
     try {
-      const saved = snapshot(await call('cloudWrite', pending));
-      if (saved.revision <= pending.revision) throw Error('服务器未确认新的数据版本。');
-      return saved;
+      return await writeDocument(call, pending);
     } catch (error) {
       if (error.message !== 'CONFLICT') throw error;
     }
@@ -37,12 +46,12 @@ export async function saveDocument(call, base, desired, resolve) {
   throw Error('云端连续发生变化，本次尚未保存。请重新核对后再试。');
 }
 
-export async function importRecords(call, base, legacy) {
+export async function importRecords(call, base, legacy, actor = 'male') {
   if (!isEmpty(base.data) || !legacy || isEmpty(legacy)) throw Error('仅能将已有记录导入空的私人空间。');
   try {
-    const data = {...validate(legacy)};
-    if (base.data.mbti) data.mbti = base.data.mbti;
-    return snapshot(await call('cloudWrite', { revision: base.revision, data }));
+    const data = toMemories(legacy, actor);
+    if (base.data.mbti) data.mbti = { ...base.data.mbti };
+    return await writeDocument(call, { revision: base.revision, data: validate(data) });
   } catch (error) {
     if (error.message === 'CONFLICT') throw Error('云端已经更新。请刷新后再检查导入条件。');
     throw error;

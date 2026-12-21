@@ -18,6 +18,8 @@ final class Cloud {
         "(?i)https://(?:[a-z0-9.-]+|\\[[a-f0-9:]+\\])(?::\\d{1,5})?(?:/[\\w.~-]+)*");
     private static final Pattern CODE = Pattern.compile(
         "(?:jcp1\\.([a-f0-9]{64})\\.)?([A-Za-z0-9_-]{43})");
+    private static final Pattern MEDIA_ID = Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
+    private static final Pattern JPEG = Pattern.compile("/9j/[A-Za-z0-9+/]+={0,2}");
     private final String url, code, token, pin;
 
     private Cloud(JSONObject input) throws IOException {
@@ -45,7 +47,7 @@ final class Cloud {
         }
         if ("cloudConnect".equals(method)) {
             Cloud candidate = new Cloud(args);
-            JSONObject result = candidate.exchange(false, new JSONObject());
+            JSONObject result = candidate.exchange("cloudRead", new JSONObject());
             vault.setCloud(new JSONObject().put("url", candidate.url).put("code", candidate.code));
             return result.put("url", candidate.url);
         }
@@ -54,8 +56,7 @@ final class Cloud {
             return stored == null ? null : new JSONObject().put("url", new Cloud(stored).url);
         }
         if (stored == null) throw new IOException("UNAUTHORIZED");
-        if (!"cloudRead".equals(method) && !"cloudWrite".equals(method)) throw new IOException("未知操作。");
-        return new Cloud(stored).exchange("cloudWrite".equals(method), args);
+        return new Cloud(stored).exchange(method, args == null ? new JSONObject() : args);
     }
 
     // The pin is supplied out-of-band in the device code. A pin applies only
@@ -86,21 +87,86 @@ final class Cloud {
         return ssl.getSocketFactory();
     }
 
-    private static long revision(JSONObject source) throws IOException {
-        Object value = source.opt("revision");
+    private static long number(JSONObject source, String field) throws IOException {
+        Object value = source.opt(field);
         if (value instanceof Number) {
             double n = ((Number) value).doubleValue();
             if (n >= 0 && n <= 9007199254740991L && n == (long) n) return (long) n;
         }
-        throw new IOException("云端版本号无效。");
+        throw new IOException("revision".equals(field) ? "云端版本号无效。" : "记录页码无效。");
     }
 
-    private JSONObject exchange(boolean put, JSONObject args) throws Exception {
-        long rev = put || args.has("revision") ? revision(args) : -1;
-        byte[] body = put ? new JSONObject().put("revision", rev)
-            .put("data", args.getJSONObject("data")).toString().getBytes(UTF_8) : null;
-        if (put && body.length > MAX_WRITE) throw new IOException("数据超过 4 MiB，无法保存。");
-        HttpsURLConnection http = (HttpsURLConnection) new URL(url + "/v1/data?features=mbti").openConnection();
+    private static String actor(JSONObject args) throws IOException {
+        Object name = args.opt("actor");
+        if ("male".equals(name) || "female".equals(name)) return (String) name;
+        throw new IOException("请先选择本机身份。");
+    }
+
+    private static String mediaId(JSONObject args) throws IOException {
+        Object id = args.opt("id");
+        if (id instanceof String && MEDIA_ID.matcher((String) id).matches()) return (String) id;
+        throw new IOException("照片编号无效。");
+    }
+
+    private static boolean jpeg(Object value) {
+        return value instanceof String && ((String) value).length() % 4 == 0 && JPEG.matcher((String) value).matches();
+    }
+
+    private static JSONObject response(String method, JSONObject result) throws Exception {
+        switch (method) {
+            case "cloudMediaPut": case "cloudTrack":
+                if (!Boolean.TRUE.equals(result.opt("ok"))) throw new JSONException("ok");
+                return new JSONObject().put("ok", true);
+            case "cloudMediaGet":
+                if (!jpeg(result.opt("image"))) throw new JSONException("image");
+                return new JSONObject().put("image", result.get("image"));
+            case "cloudAudit":
+                if (!(result.opt("more") instanceof Boolean)) throw new JSONException("more");
+                return new JSONObject().put("items", result.getJSONArray("items")).put("more", result.get("more"));
+            default:
+                return new JSONObject().put("revision", number(result, "revision")).put("data", result.getJSONObject("data"));
+        }
+    }
+
+    private JSONObject exchange(String method, JSONObject args) throws Exception {
+        long rev = -1;
+        byte[] body = null;
+        String query = "features=memories";
+        switch (method) {
+            case "cloudRead":
+                if (args.has("revision")) rev = number(args, "revision");
+                break;
+            case "cloudWrite":
+                if (args.optJSONObject("data") == null) throw new IOException("云端数据格式无效。");
+                body = new JSONObject().put("revision", number(args, "revision")).put("data", args.getJSONObject("data"))
+                    .put("actor", actor(args)).toString().getBytes(UTF_8);
+                break;
+            case "cloudMediaGet":
+                if (!(args.opt("thumb") instanceof Boolean)) throw new IOException("照片读取参数无效。");
+                query = (args.getBoolean("thumb") ? "thumb=" : "media=") + mediaId(args);
+                break;
+            case "cloudMediaPut":
+                query = "media=" + mediaId(args);
+                if (!jpeg(args.opt("image")) || !jpeg(args.opt("thumb"))) throw new IOException("请重新选择有效的 JPEG 照片。");
+                // Android's JSON writer escapes slashes, including every '/' in
+                // base64. The validated alphabet needs no escapes on the wire.
+                body = ("{\"image\":\"" + args.getString("image") + "\",\"thumb\":\"" +
+                    args.getString("thumb") + "\"}").getBytes(UTF_8);
+                break;
+            case "cloudAudit":
+                query = "audit=" + number(args, "before");
+                break;
+            case "cloudTrack":
+                Object action = args.opt("action");
+                if (!"identity".equals(action) && !"preferences".equals(action) &&
+                        !"login".equals(action) && !"logout".equals(action)) throw new IOException("操作类型无效。");
+                query = "audit=0";
+                body = new JSONObject().put("actor", actor(args)).put("action", action).toString().getBytes(UTF_8);
+                break;
+            default: throw new IOException("未知操作。");
+        }
+        if (body != null && body.length > MAX_WRITE) throw new IOException("数据超过 4 MiB，无法保存。");
+        HttpsURLConnection http = (HttpsURLConnection) new URL(url + "/v1/data?" + query).openConnection();
         int status;
         try {
             if (pin != null) http.setSSLSocketFactory(pinnedFactory());
@@ -112,7 +178,7 @@ final class Cloud {
             http.setRequestProperty("Accept", "application/json");
             http.setRequestProperty("User-Agent", "J-Personal-CP-APP");
             http.setRequestProperty("Cache-Control", "no-store");
-            if (put) {
+            if (body != null) {
                 http.setRequestMethod("PUT");
                 http.setRequestProperty("Content-Type", "application/json");
                 http.setFixedLengthStreamingMode(body.length);
@@ -130,9 +196,7 @@ final class Cloud {
                         if (out.size() + n > MAX_READ) throw new JSONException("size");
                         out.write(buffer, 0, n);
                     }
-                    JSONObject result = new JSONObject(out.toString("UTF-8"));
-                    return new JSONObject().put("revision", revision(result))
-                        .put("data", result.getJSONObject("data"));
+                    return response(method, new JSONObject(out.toString("UTF-8")));
                 }
             }
         } catch (SSLException | GeneralSecurityException e) {
@@ -144,11 +208,13 @@ final class Cloud {
         } finally {
             http.disconnect();
         }
-        if (status == 304 && !put && rev >= 0) return null;
+        if (status == 304 && rev >= 0) return null;
         if (status == 401 || status == 403) throw new IOException("UNAUTHORIZED");
+        if (status == 404 && "cloudMediaGet".equals(method)) throw new IOException("云端未找到这张照片。");
         if (status == 409) throw new IOException("CONFLICT");
         if (status == 400 || status == 422) throw new IOException("数据未通过服务器校验，请核对记录格式。");
         if (status == 413) throw new IOException("数据过大，无法保存。");
+        if (status == 426) throw new IOException("云端接口版本不兼容，请更新私人空间服务和应用。");
         if (status == 429) throw new IOException("请求过于频繁，请稍后重试。");
         throw new IOException("云服务器响应异常，请检查服务地址和版本。");
     }

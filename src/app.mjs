@@ -1,7 +1,21 @@
 import { call } from './bridge.mjs';
 import { iconPath, iconKey, createIconUpdater } from './mbti.mjs';
 import { picker, updatePicker, changePicker } from './mbti-ui.mjs';
-import { validate } from './sync.mjs';
+import { photoLibrary, selectFiles, jpeg } from './media.mjs';
+import {
+  newBook,
+  entries,
+  actorName,
+  identityPage,
+  personPicker,
+  auditRows,
+  photo,
+  tags,
+  uploadBody,
+  tagFields,
+  chooseCover,
+} from './book.mjs';
+import { validate, removeRecord } from './sync.mjs';
 import { showCloud, resolveConflict } from './cloud-ui.mjs';
 import { snapshot, isEmpty, importRecords, saveDocument } from './cloud.mjs';
 import {
@@ -18,14 +32,14 @@ import {
   schedule,
   updateInfo,
 } from './model.mjs';
-import { welcome, page, esc, icon, act, btn, ib, row, hearts, logList, presetBar } from './view.mjs';
+import { loading, welcome, page, esc, icon, act, btn, ib, row, hearts, logList, presetBar } from './view.mjs';
 
 const root = document.querySelector('#root'),
   dialog = document.querySelector('#sheet'),
   notice = document.querySelector('#notice');
 const applyIcon = createIconUpdater(call, (text) => setTimeout(() => toast(text), 500));
 const today = localDay(),
-  ui = { section: 'home', tab: 0, filter: 0, today, selected: today };
+  ui = { book: newBook(), section: 'home', tab: 0, filter: 0, today, selected: today };
 let state,
   local,
   hasLegacy = false,
@@ -34,9 +48,50 @@ let state,
   busy = false,
   refreshTimer,
   downloadInfo;
+const library = photoLibrary(call, failed);
+let writing = Promise.resolve();
+function writeLocal(patch) {
+  const task = writing.then(async () => {
+    const next = { ...local, ...patch };
+    await call('save', { state: next });
+    local = next;
+  });
+  writing = task.catch(() => {});
+  return task;
+}
+const writeCloud = (method, args = {}) =>
+  call(method, method === 'cloudWrite' ? { ...args, actor: state.actor } : args);
+async function track(action) {
+  if (!state.actor || state.revision === null) return;
+  try {
+    await call('cloudTrack', { actor: state.actor, action });
+  } catch (error) {
+    if (error.message === 'UNAUTHORIZED') failed(error);
+    else toast('本机设置已保存，操作日志未能同步。');
+  }
+}
+async function cacheCover() {
+  const {
+    url,
+    data: { coverId: id },
+  } = state;
+  if (!id || !url) {
+    if (local.cover) await writeLocal({ cover: null });
+    return;
+  }
+  if (local.cover?.id === id && local.cover.url === url) return;
+  await writeLocal({ cover: null });
+  const image = await library.read(id, true);
+  if (state.url === url && state.data.coverId === id) await writeLocal({ cover: { id, url, image } });
+}
 const render = () => {
   root.innerHTML =
-    state.revision === null ? welcome(state, hasLegacy) : page(state, ui, hasLegacy && isEmpty(state.data));
+    state.revision === null
+      ? welcome(state, hasLegacy)
+      : !state.actor
+        ? identityPage(state)
+        : page(state, ui, hasLegacy && isEmpty(state.data));
+  library.paint(root);
 };
 function toast(text) {
   notice.textContent = text;
@@ -57,6 +112,7 @@ function message(error) {
 function go(section, tab = 0) {
   close();
   ui.section = section;
+  ui.book = newBook();
   ui.tab = tab;
   ui.filter = 0;
   render();
@@ -77,6 +133,11 @@ async function notify() {
 }
 function accept(next) {
   state = next;
+  if (ui.book.group && ui.book.mode !== 'date') {
+    const list = { activityId: 'activities', eventId: 'events', albumId: 'albums' }[ui.book.mode];
+    if (!state.data[list]?.some((r) => r.id === ui.book.group)) ui.book.group = null;
+  }
+  if (state.revision !== null) void cacheCover().catch(() => {});
   document.querySelector('link[rel=icon]').href = iconPath(state.data.mbti);
   void applyIcon(state.data.mbti);
   render();
@@ -84,15 +145,20 @@ function accept(next) {
   refreshTimer = setTimeout(notify, 240);
 }
 function unlock(value) {
-  accept({ ...state, ...snapshot(value), status: 'online' });
+  const next = snapshot(value);
+  if (!next.data.albums) throw Error('请先升级私人空间并启用回忆册，再连接。');
+  accept({ ...state, ...next, status: 'online' });
 }
 function lock(url = '', status = 'offline') {
   ui.section = 'home';
+  ui.book = newBook();
+  library.reset();
+  void writeLocal({ cover: null }).catch(() => toast('清理合照缓存失败，请检查本机存储。'));
   ui.filter = ui.tab = 0;
   ui.selected = ui.today;
   notice.classList.remove('visible');
   notice.textContent = '';
-  accept({ ...fresh(), prefs: state.prefs, url, status });
+  accept({ ...fresh(), actor: state.actor, prefs: state.prefs, url, status });
   if (!dialog.classList.contains('cloud-sheet')) {
     close();
     dialog.replaceChildren();
@@ -141,7 +207,7 @@ function space() {
     url: state.url,
     revision: state.revision,
     status: state.status,
-    hasLegacy,
+    hasLegacy: hasLegacy && !!state.actor,
     empty: isEmpty(state.data),
     connect: async (url, code) => {
       let result;
@@ -151,10 +217,13 @@ function space() {
         if (error.message === 'UNAUTHORIZED') throw Error('设备码无效或已被撤销，请核对后重试。');
         throw error;
       }
+      library.reset();
       state = { ...state, url: result.url };
       unlock(result);
+      await track('login');
     },
     forget: async () => {
+      if (state.status === 'online') await track('logout');
       await call('cloudForget');
       lock();
       await notify();
@@ -162,7 +231,7 @@ function space() {
     refresh: () => readCloud(false),
     importLegacy: async () => {
       try {
-        unlock(await importRecords(call, state, local.data));
+        unlock(await importRecords(writeCloud, state, local.data, state.actor));
       } catch (error) {
         throw failed(error);
       }
@@ -182,10 +251,9 @@ async function resolve(changes) {
 }
 async function save(next, preferences = false) {
   if (preferences) {
-    const updated = { ...local, prefs: next.prefs };
-    await call('save', { state: updated });
-    local = updated;
+    await writeLocal({ prefs: next.prefs });
     accept({ ...state, prefs: next.prefs });
+    await track('preferences');
     return true;
   }
   validate(next.data);
@@ -195,7 +263,7 @@ async function save(next, preferences = false) {
   button.innerHTML = '正在保存…';
   form.inert = true;
   try {
-    const saved = await saveDocument(call, state, next.data, resolve);
+    const saved = await saveDocument(writeCloud, state, next.data, resolve);
     if (!saved) return false;
     unlock(saved);
     return true;
@@ -214,6 +282,7 @@ function modal(title, body, foot = '', form = '') {
  ${foot ? `<footer>${foot}</footer>` : ''}</form></div>`;
   if (!dialog.open) dialog.showModal();
   dialog.scrollTop = 0;
+  library.paint(dialog);
 }
 const field = (label, name, value = '', type = 'text', extra = '') =>
   `<label class="field">${label}<input type="${type}" name="${name}" value="${esc(value)}" ${extra}></label>`;
@@ -237,7 +306,10 @@ const submit = (label = '保存') =>
 const labels = {
   events: '纪念日',
   activities: '活动',
-  logs: '回忆',
+  logs: '日记',
+  albums: '子相册',
+  photos: '照片',
+  upload: '上传照片',
   cycles: '经期记录',
   profile: '两人资料',
   preferences: '提醒与周期',
@@ -332,13 +404,34 @@ function edit(kind, id = '', seed = {}) {
     case 'logs': {
       const parent = find('activities', v.activityId);
       body =
-        `<b>${esc(parent.title)}</b><input type="hidden" name="activityId" value="${esc(parent.id)}">` +
-        dateField('这次是哪天', 'date', v.date || ui.today, true, ui.today) +
-        companions(v.companions ?? parent.companions) +
+        (id ? '<small>' + actorName(v.author) + ' 写下的日记</small>' : '') +
         textarea('小日记', 'diary', v.diary, '今天有什么想记住的瞬间？') +
-        (!id && parent.plan ? check('finish', '完成这次计划，清除计划日期', parent.plan <= ui.today) : '');
+        tagFields(data, v) +
+        companions(v.companions ?? parent?.companions) +
+        (!id && parent?.plan
+          ? '<div class="finish-plan" data-parent="' +
+            esc(parent.id) +
+            '">' +
+            check('finish', '完成这次计划，清除计划日期', parent.plan <= ui.today) +
+            '</div>'
+          : '');
       break;
     }
+    case 'photos':
+      body = '<div class="tag-photo">' + photo(id) + '</div>' + tagFields(data, v);
+      break;
+    case 'upload':
+      body = uploadBody(data, v, v.asCover);
+      break;
+    case 'albums':
+      body = field(
+        '子相册名称',
+        'title',
+        v.title,
+        'text',
+        'maxlength="40" required placeholder="例如，一起去过的城市"',
+      );
+      break;
   }
   modal(
     (id ? '编辑' : kind === 'events' || kind === 'activities' ? '添加' : '') + labels[kind],
@@ -356,6 +449,27 @@ async function persist(form) {
   const { form: kind, id } = form.dataset,
     next = structuredClone(state),
     data = next.data;
+  function checkAlbum(title) {
+    if (!title) throw Error('请填写子相册名称。');
+    if (data.albums.some((a) => a.id !== id && a.title === title))
+      throw Error('已有同名子相册，请换个名字。');
+  }
+  function readTags() {
+    let albumId = val('albumId');
+    if (albumId === ':new:') {
+      const title = val('newAlbum');
+      checkAlbum(title);
+      albumId = form.dataset.newAlbumId ??= crypto.randomUUID();
+      data.albums.push({ id: albumId, title });
+    }
+    return {
+      date: val('date'),
+      activityId: val('activityId'),
+      eventId: val('eventId'),
+      albumId,
+      author: id ? find(kind, id).author : state.actor,
+    };
+  }
   const r = { id: id || (form.dataset.draftId ??= crypto.randomUUID()) };
   switch (kind) {
     case 'mbti':
@@ -427,15 +541,30 @@ async function persist(form) {
         notes: val('notes'),
       });
       break;
-    case 'logs':
-      Object.assign(r, {
-        activityId: val('activityId'),
-        date: val('date'),
-        diary: val('diary'),
-        companions: val('companions'),
-      });
-      if (has('finish')) data.activities.find((a) => a.id === r.activityId).plan = '';
+    case 'albums':
+      checkAlbum(val('title'));
+      r.title = val('title');
       break;
+    case 'cover':
+      data.coverId = val('coverId');
+      break;
+    case 'upload': {
+      const metadata = readTags();
+      const ids = await library.upload(form);
+      data.photos.push(...ids.map((id) => ({ id, ...metadata })));
+      if (has('asCover')) data.coverId = ids[0];
+      break;
+    }
+    case 'photos':
+      Object.assign(r, readTags());
+      break;
+    case 'logs': {
+      Object.assign(r, readTags(), { diary: val('diary'), companions: val('companions') });
+      if (!r.diary && !r.activityId && !id) throw Error('请写下日记，或选择一项活动记一次。');
+      const parent = form.querySelector('.finish-plan')?.dataset.parent;
+      if (has('finish') && parent === r.activityId) data.activities.find((a) => a.id === parent).plan = '';
+      break;
+    }
     default:
       return;
   }
@@ -447,6 +576,19 @@ async function persist(form) {
   if (kind === 'activities') ui.filter = 0;
   if (!(await save(next, kind === 'preferences'))) return;
   close();
+  if (ui.section === 'logs' && !id && ['albums', 'upload', 'logs'].includes(kind)) {
+    const type = kind === 'upload' ? 'photos' : kind;
+    if (kind === 'albums') ui.book = { ...newBook(), mode: 'albumId' };
+    else {
+      const { mode, group } = ui.book;
+      const item = kind === 'upload' ? data.photos.at(-1) : r;
+      if (group === null || item[mode] !== group) ui.book = newBook();
+      else if (ui.book.kind !== 'all') ui.book.kind = type;
+    }
+    render();
+  }
+  if (kind === 'upload') return toast('照片已加入回忆册');
+  if (kind === 'cover') return toast('首页合照已更新');
   if (kind === 'mbti')
     return toast(iconKey(state.data.mbti) ? '已保存，正在应用情侣图标' : '已保存，使用默认爱心图标');
   toast(id ? '修改已保存' : kind === 'logs' ? '已记入回忆册' : '已保存');
@@ -454,10 +596,14 @@ async function persist(form) {
     edit('logs', '', { activityId: r.id, date: form.dataset.createLog });
 }
 function remove(kind, id) {
-  const n = state.data.logs.filter((l) => l.activityId === id).length;
+  const note = ['activities', 'events', 'albums'].includes(kind)
+    ? '关联的照片和日记会保留，只移除这个标签。'
+    : kind === 'photos' && state.data.coverId === id
+      ? '这张照片还用作首页合照，删除后会恢复默认相框。'
+      : '';
   modal(
     '删除' + labels[kind],
-    `<p>确定删除这条${labels[kind]}吗？${kind === 'activities' && n ? '也会删除关联的 ' + n + ' 篇回忆。' : ''}其他设备上的记录也会删除。</p>`,
+    '<p>确定从私人空间删除这条' + labels[kind] + '吗？所有设备都会同步这次删除。' + note + '</p>',
     btn('close', '取消', null, 'plain') + btn('confirm-remove', '确认删除', 'Trash2', 'delete', id),
   );
   dialog.querySelector('form').dataset.kind = kind;
@@ -475,8 +621,8 @@ function detail(id, draw = false) {
 function chooseLog(date) {
   const acts = sortedActivities(state.data);
   modal(
-    '为哪次约会写回忆？',
-    `<div>${acts.map((a) => row('choose-parent', a.id, 'Heart', 'blue', a.title, '已记录 ' + a.count + ' 次')).join('') || '<p>先给这次活动取个名字，再写下今天的回忆。</p>'}</div>`,
+    '写回忆',
+    `<div>${row('direct-log', '', 'NotebookPen', 'mint', '直接写日记', '活动和日期都可以留空')}${acts.map((a) => row('choose-parent', a.id, 'Heart', 'blue', a.title, '已记录 ' + a.count + ' 次')).join('')}</div>`,
     btn('new-log-parent', '新建活动并记录', 'Plus', 'primary'),
   );
   dialog.querySelector('form').dataset.date = date;
@@ -486,6 +632,7 @@ function quick(d) {
     d ? showDate(d) + ' · 添加' : '添加到我们的小世界',
     `<div>${row(d ? 'date-event' : 'events', '', 'CalendarHeart', 'violet', '纪念日', '每年的重要日子')}
  ${row(d ? 'date-activity' : 'activities', '', 'Heart', 'blue', '约会活动', '记下想一起尝试的事')}
+ ${row(d ? 'date-upload' : 'upload', '', 'ImagePlus', 'blue', '上传照片', '收藏两个人的照片')}
  ${!d || d <= ui.today ? row(d ? 'date-cycle' : 'cycles', '', 'Droplets', 'rose', '经期', '记录开始或结束日期') + row(d ? 'date-log' : 'choose-log', '', 'BookHeart', 'mint', '写回忆', '给一起做过的事写篇小日记') : ''}</div>`,
   );
 }
@@ -513,9 +660,157 @@ async function updates() {
       modal('暂时无法检查更新', `<p>${esc(error.message)}</p>`, btn('updates', '重试', 'RefreshCw', 'soft'));
   }
 }
+function openPhoto(id) {
+  const data = state.data;
+  const p = find('photos', id);
+  const rows = entries(data, ui.section === 'logs' ? ui.book : newBook()).filter((i) => i.kind === 'photos');
+  const n = rows.findIndex((i) => i.id === id);
+  const arrows =
+    n >= 0 && rows.length > 1
+      ? ib('photos', '上一张', 'ChevronLeft', rows[(n + rows.length - 1) % rows.length].id) +
+        ib('photos', '下一张', 'ChevronRight', rows[(n + 1) % rows.length].id)
+      : '';
+  modal(
+    n < 0 ? '照片' : n + 1 + ' / ' + rows.length,
+    '<div class="photo-view">' +
+      photo(id, true) +
+      arrows +
+      '</div><div class="photo-meta"><b>' +
+      esc(tags(data, p).join(' · ') || '其他') +
+      '</b><small>' +
+      actorName(p.author) +
+      ' 上传' +
+      (data.coverId === id ? ' · 首页合照' : '') +
+      '</small></div>',
+    '<div class="viewer-controls">' +
+      btn('remove', '删除', 'Trash2', 'danger', id) +
+      btn('edit-photo', '编辑标签', 'Pencil', 'soft', id) +
+      (data.coverId === id
+        ? btn('clear-cover', '取消合照', 'Heart', 'plain')
+        : btn('cover-choose', '设为合照', 'Heart', 'primary', id)) +
+      '</div>',
+    'photos',
+  );
+}
+function editCover(id = '') {
+  modal(
+    id ? '设为首页合照' : '取消首页合照',
+    (id ? '<div class="photo-view">' + photo(id, true) + '</div>' : '') +
+      '<input type="hidden" name="coverId" value="' +
+      esc(id) +
+      '"><p>' +
+      (id ? '首页和加载页将显示这张照片。' : '两台设备将恢复默认相框，照片仍在回忆册。') +
+      '</p>',
+    btn('cover', '返回', null, 'plain') + submit('确认修改'),
+    'cover',
+  );
+}
+async function audit(before = 0) {
+  if (!before)
+    modal(
+      '操作日志',
+      '<p>按操作时间倒序显示。无法确定时间的旧记录标注为历史导入。</p><ol class="audit-list"></ol>',
+      btn('audit-more', '加载更早记录', 'History', 'soft'),
+    );
+  const form = dialog.querySelector('form');
+  const next = form.querySelector('[data-action=audit-more]');
+  next.disabled = true;
+  next.textContent = '加载中…';
+  form.querySelector('.error').textContent = '';
+  try {
+    const result = await call('cloudAudit', { before });
+    if (!form.isConnected || !dialog.open) return;
+    const list = form.querySelector('ol');
+    list.insertAdjacentHTML('beforeend', auditRows(result.items));
+    if (!list.childElementCount) list.textContent = '还没有操作记录。';
+    if (!result.more) form.querySelector('footer').remove();
+    else next.dataset.id = result.items.at(-1).id;
+  } catch (error) {
+    if (error.message === 'UNAUTHORIZED') throw failed(error);
+    if (form.isConnected && dialog.open) message(error);
+  } finally {
+    next.textContent = '加载更早记录';
+    next.disabled = false;
+  }
+}
 async function action(a, id, button) {
   const d = ui.selected;
   switch (a) {
+    case 'identity':
+      return modal('本机使用者', personPicker(state.actor));
+    case 'set-actor':
+      if (state.actor === id) return close();
+      busy = true;
+      try {
+        await call('cloudTrack', { actor: id, action: 'identity' });
+        await writeLocal({ actor: id });
+        state = { ...state, actor: id };
+        close();
+        render();
+        toast('本机使用者已设为' + actorName(id));
+      } catch (e) {
+        throw e.message === 'UNAUTHORIZED' ? failed(e) : e;
+      } finally {
+        busy = false;
+      }
+      return;
+    case 'audit':
+    case 'audit-more':
+      return audit(Number(id));
+    case 'book-kind':
+      ui.book.kind = id;
+      return render();
+    case 'book-mode':
+      ui.book.mode = id;
+      ui.book.group = null;
+      return render();
+    case 'book-open':
+    case 'book-back':
+      ui.book.group = a === 'book-open' ? id : null;
+      render();
+      return window.scrollTo(0, 0);
+    case 'albums':
+      return edit('albums', id);
+    case 'upload':
+    case 'new-diary': {
+      const { mode, group } = ui.book;
+      return edit(a === 'upload' ? 'upload' : 'logs', '', group === null ? {} : { [mode]: group });
+    }
+    case 'date-upload':
+      return edit('upload', '', { date: d });
+    case 'photos':
+      return openPhoto(id);
+    case 'read-diary': {
+      const entry = find('logs', id);
+      return modal(
+        '日记',
+        '<div class="photo-meta"><b>' +
+          esc(tags(state.data, entry).join(' · ') || '其他') +
+          '</b><small>' +
+          actorName(entry.author) +
+          ' 写下' +
+          (entry.companions ? ' · 同行 ' + esc(entry.companions) : '') +
+          '</small></div>' +
+          '<article class="diary diary-reader">' +
+          esc(entry.diary || '一起度过的一天') +
+          '</article>',
+        btn('remove', '删除', 'Trash2', 'danger', id) + btn('logs', '编辑日记', 'Pencil', 'soft', id),
+        'logs',
+      );
+    }
+    case 'edit-photo':
+      return edit('photos', id);
+    case 'cover':
+      return modal(
+        '首页合照',
+        chooseCover(state.data),
+        state.data.coverId ? btn('clear-cover', '取消首页合照', 'X', 'plain') : '',
+      );
+    case 'cover-choose':
+    case 'clear-cover':
+      return editCover(id);
+    case 'upload-cover':
+      return edit('upload', '', { asCover: true });
     case 'go':
       return go(id);
     case 'close':
@@ -565,6 +860,8 @@ async function action(a, id, button) {
     case 'date-log':
     case 'choose-log':
       return chooseLog(a === 'date-log' ? d : ui.today);
+    case 'direct-log':
+      return edit('logs', '', { date: button.form.dataset.date });
     case 'add-log':
     case 'choose-parent':
       return edit('logs', '', {
@@ -604,8 +901,7 @@ async function action(a, id, button) {
     case 'confirm-remove': {
       const kind = button.form.dataset.kind;
       const next = structuredClone(state);
-      next.data[kind] = next.data[kind].filter((r) => r.id !== id);
-      if (kind === 'activities') next.data.logs = next.data.logs.filter((l) => l.activityId !== id);
+      removeRecord(next.data, kind, id);
       busy = true;
       try {
         if (!(await save(next))) return;
@@ -669,13 +965,32 @@ dialog.addEventListener('submit', async (event) => {
   try {
     await persist(event.target);
   } catch (error) {
-    message(error);
+    message(error.message === 'UNAUTHORIZED' ? failed(error) : error);
   } finally {
     busy = false;
   }
 });
 dialog.addEventListener('change', (event) => {
   const el = event.target;
+  if (el.name === 'pictures') {
+    try {
+      selectFiles(el);
+    } catch (e) {
+      message(e);
+    }
+    return;
+  }
+  if (el.name === 'albumId') {
+    const add = el.value === ':new:';
+    el.form.querySelector('.album-inline').hidden = !add;
+    const input = el.form.elements.newAlbum;
+    input.required = add;
+    if (add) input.focus();
+  }
+  if (el.name === 'activityId') {
+    const finish = el.form.querySelector('.finish-plan');
+    if (finish) finish.hidden = finish.dataset.parent !== el.value;
+  }
   if (!el.matches('form[data-form=events] select[name=month],form[data-form=events] select[name=calendar]'))
     return;
   const fields = el.form.elements;
@@ -687,6 +1002,11 @@ window.cpBack = () => {
     if (dialog.dataset.cloudBusy !== 'true' && (!busy || dialog.classList.contains('cloud-review'))) close();
     return true;
   }
+  if (ui.section === 'logs' && ui.book.group !== null) {
+    ui.book.group = null;
+    render();
+    return true;
+  }
   if (ui.section !== 'home') {
     go('home');
     return true;
@@ -696,6 +1016,7 @@ window.cpBack = () => {
 async function start() {
   local = (await call('load')) || {};
   state = fresh();
+  state.actor = ['male', 'female'].includes(local.actor) ? local.actor : '';
   state.prefs = { ...state.prefs, ...local.prefs };
   try {
     hasLegacy = !!local.data && !isEmpty(validate(local.data));
@@ -711,8 +1032,12 @@ async function start() {
   }
   if (config) {
     state.url = config.url;
-    root.innerHTML =
-      '<div class="entrance"><div class="app-sign" role="status"><img src="icon.svg" alt="">正在连接私人空间…</div></div>';
+    let cached = '';
+    if (local.cover?.url === config.url)
+      try {
+        cached = jpeg(local.cover.image);
+      } catch {}
+    root.innerHTML = loading(cached);
     try {
       await readCloud();
     } catch (error) {

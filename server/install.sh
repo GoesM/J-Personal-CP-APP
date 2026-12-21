@@ -4,6 +4,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 [ "$(id -u)" = 0 ] || { echo "Run as root" >&2; exit 1; }
 for tool in nginx gunicorn openssl python3 runuser; do command -v "$tool" >/dev/null; done
+python3 -B -c 'from PIL import Image; assert "JPEG" in Image.registered_extensions().values()' \
+  || { echo "Install python3-pil before deployment." >&2; exit 1; }
 if [ ! -e /etc/nginx/conf.d/jcp.conf ] && ss -lntH 'sport = :443' | grep -q .; then
   echo "443 is in use. Integrate the /jcp/ location into the existing host first." >&2
   exit 1
@@ -20,7 +22,7 @@ if [ ! -e /etc/jcp/server.crt ] && [ ! -e /etc/jcp/server.key ]; then
     -addext 'basicConstraints=critical,CA:FALSE' -addext 'keyUsage=critical,digitalSignature')
 fi
 test -s /etc/jcp/server.key && openssl x509 -in /etc/jcp/server.crt -checkend 0 -noout
-install -m 644 app.py manage.py /opt/jcp/
+install -m 644 app.py manage.py memories.py /opt/jcp/
 install -m 755 device.sh /opt/jcp/device.sh
 if [ ! -e /var/lib/jcp/jcp.sqlite3 ] && [ -f /etc/jcp/initialized ]; then
   echo "Existing database is missing. Restore it before restarting." >&2

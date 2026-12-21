@@ -34,6 +34,10 @@ module.exports = async (win, app) => {
   };
   const login = async () => {
     await fill(fakeCloud.device);
+    if (await js("!!document.querySelector('[data-action=set-actor]')")) {
+      await shot('who');
+      await click('set-actor', 'male');
+    }
     await visible('[data-action=profile]');
     assert.deepEqual(await js("window.cp.invoke('cloudInfo')"), { url: fakeCloud.device.url });
   };
@@ -119,6 +123,8 @@ module.exports = async (win, app) => {
     assert.equal(first.data.activities.length, 3);
     assert.equal(first.data.cycles.length, 1);
     assert.equal(await js(`window.cp.invoke('cloudRead',{revision:${first.revision}})`), null);
+    await click('read-diary');
+    await visible('.diary-reader');
     await click('logs');
     // A second device changes the same field while the first is editing.
     const other = structuredClone(first);
@@ -165,6 +171,8 @@ module.exports = async (win, app) => {
       await shot('s-' + k);
     }
     await click('go', 'logs');
+    await click('read-diary');
+    await visible('.diary-reader');
     await click('logs');
     await click('remove');
     await click('confirm-remove');
@@ -212,7 +220,7 @@ module.exports = async (win, app) => {
     fakeCloud.error = '';
     assert.deepEqual(await readCloud(), afterDelete);
     // Simulate an upgrade. Nothing is uploaded until explicitly confirmed.
-    const legacy = { data: first.data, config: { repo: 'old' } };
+    const legacy = { actor: 'male', data: first.data, config: { repo: 'old' } };
     await js(`window.cp.invoke('save',{state:${JSON.stringify(legacy)}})`);
     await fakeCloud('cloudWrite', {
       revision: afterDelete.revision,
@@ -300,6 +308,140 @@ module.exports = async (win, app) => {
     await click('sync');
     await login();
     await checkIcon('entj_infj');
+    await click('go', 'settings');
+    await click('identity');
+    await click('set-actor', 'female');
+    await dismissed();
+    assert.equal(await js("window.cp.invoke('load').then(s=>s.actor)"), 'female');
+    win.setContentSize(390, 844);
+    await click('go', 'logs');
+    await click('new-diary');
+    await fill({ diary: '今天遇见了刚好合适的风。' });
+    const noTags = (await readCloud()).data.logs.at(-1);
+    assert.equal(noTags.author, 'female');
+    for (const field of ['date', 'eventId', 'activityId', 'albumId']) assert.equal(noTags[field], '');
+    const files = async (count) =>
+      js(`(async()=>{
+      const dt=new DataTransfer();
+      for(let n=0;n<${count};n++){
+        const c=document.createElement('canvas');c.width=1250;c.height=780;
+        const ctx=c.getContext('2d');
+        const tint=ctx.createLinearGradient(0,0,80,600);
+        tint.addColorStop(0,['#548ac8','#a872a7','#4dafa5'][n]);tint.addColorStop(1,'#ffdbc1');
+        ctx.fillStyle=tint;ctx.fillRect(0,0,1250,780);
+        ctx.fillStyle='#fff3c8';ctx.beginPath();ctx.arc(640+30*n,300,98,0,2*Math.PI);ctx.fill();
+        for(let i=1;i<=3;i++){
+          ctx.fillStyle=['','#839dbd','#547fa0','#345176'][i];
+          ctx.beginPath();ctx.moveTo(0,780);
+          for(let x=0;x<1300;x+=40)ctx.lineTo(x,300+i*110+92*Math.sin(x/210+i+n));
+          ctx.lineTo(1300,780);ctx.fill();
+        }
+        dt.items.add(new File([await new Promise(r=>c.toBlob(r))],n+'.png',{type:'image/png'}));
+      }
+      const input=document.querySelector('[name=pictures]');
+      input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));
+    })()`);
+    await click('upload');
+    await files(3);
+    await js(
+      `const alb=document.querySelector('[name=albumId]');alb.value=':new:';alb.dispatchEvent(new Event('change',{bubbles:true}));document.querySelector('[name=asCover]').click();`,
+    );
+    await shot('upload');
+    const labels = { date: today, activityId: first.data.activities[0].id, eventId: first.data.events[0].id };
+    await fill({ ...labels, newAlbum: '海岛来信' });
+    const data = (await readCloud()).data;
+    assert.equal(data.photos.length, 3);
+    const cover = data.photos[0].id;
+    assert.equal(data.coverId, cover);
+    await until(`window.cp.invoke('load').then(s=>s.cover?.id==='${cover}')`);
+    labels.albumId = data.albums[0].id;
+    assert.deepEqual(data.photos[0], { id: cover, author: 'female', ...labels });
+    await click('new-diary');
+    await fill({ diary: '一起走到海边，看云和落日。', ...labels });
+    await visible('img.ready');
+    await shot('memories');
+    for (const [mode, key] of Object.entries(labels)) {
+      await click('book-mode', mode);
+      await visible('.folder[data-id=""]');
+      await click('book-open', key);
+      assert.equal(await js("document.querySelectorAll('.snap').length"), 3);
+      await visible('.journal');
+      await click('book-back');
+    }
+    await shot('folders');
+    await click('book-open', labels.albumId);
+    await click('book-kind', 'photos');
+    assert.equal(await js("document.querySelectorAll('.journal').length"), 0);
+    await click('photos', cover);
+    await visible('.photo-view .ready');
+    await shot('photo');
+    await click('photos');
+    await click('cover-choose');
+    await fill({});
+    const changed = (await readCloud()).data.coverId;
+    assert.notEqual(changed, cover);
+    await click('go', 'home');
+    await visible('.cover-art.ready');
+    await shot('cover-home');
+    fakeCloud.delay = 1400;
+    const reloaded = reload();
+    await wait(350);
+    await visible('.cached-cover');
+    await shot('loading');
+    await reloaded;
+    fakeCloud.delay = 0;
+    await visible('.cover-art.ready');
+    assert.equal(await js("document.querySelector('.cover-art').dataset.media"), changed);
+    win.setContentSize(1280, 838);
+    await click('go', 'logs');
+    await shot('book');
+    await click('photos', cover);
+    await click('edit-photo');
+    await fill({ date: '', activityId: '', eventId: '', albumId: '' });
+    await click('book-mode', 'albumId');
+    await js('document.querySelector(\'.folder[data-id=""]\').click()');
+    await visible('.journal');
+    await visible('.snap');
+    await click('book-back');
+    await click('book-open', labels.albumId);
+    await click('albums');
+    await click('remove');
+    await click('confirm-remove');
+    await dismissed();
+    const detached = (await readCloud()).data;
+    assert.equal(detached.albums.length, 0);
+    assert.equal(detached.photos.length, 3);
+    assert.ok(detached.photos.concat(detached.logs).every((row) => !row.albumId));
+    await click('go', 'settings');
+    await click('audit');
+    await visible('.audit-list li');
+    await shot('audit');
+    await click('audit-more');
+    assert.ok(await js("document.querySelectorAll('.audit-list li').length>6"));
+    await click('close');
+    await click('cover');
+    await click('upload-cover');
+    await files(1);
+    await fill({});
+    const newest = (await readCloud()).data.coverId;
+    assert.notEqual(newest, changed);
+    await click('go', 'logs');
+    await click('photos', newest);
+    await click('remove');
+    await click('confirm-remove');
+    await dismissed();
+    assert.equal((await readCloud()).data.coverId, '');
+    await until("window.cp.invoke('load').then(s=>!s.cover)");
+    await click('go', 'home');
+    await click('cover');
+    await click('cover-choose', cover);
+    await fill({});
+    await until("window.cp.invoke('load').then(s=>!!s.cover)");
+    await click('sync');
+    await click('@forget');
+    await click('@confirm-forget');
+    await dismissed();
+    await until("window.cp.invoke('load').then(s=>!s.cover && s.actor==='female')");
     console.log('UI PASS');
   } catch (e) {
     console.log(await js('document.body.innerText.slice(-600)'));

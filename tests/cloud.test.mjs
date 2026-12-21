@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { saveDocument, importRecords, snapshot } from '../src/cloud.mjs';
+import { saveDocument, importRecords, snapshot, isEmpty } from '../src/cloud.mjs';
+import { toMemories, removeRecord } from '../src/sync.mjs';
 import { fresh } from '../src/model.mjs';
 
 function pair() {
@@ -40,6 +41,86 @@ test('旧记录导入带版本保护，拒绝覆盖非空或已变化的云端',
   await assert.rejects(importRecords(call, { revision: 0, data: fresh().data }, desired), /刷新/);
   assert.equal((await call('cloudRead')).revision, 3);
 });
+
+test('仅有子相册或无标签照片也视为非空，拒绝旧版导入', async () => {
+  const legacy = pair().desired;
+  for (const collection of [
+    { albums: [{ id: 'album', title: '未来的旅行' }] },
+    {
+      photos: [
+        {
+          id: '11111111-1111-1111-1111-111111111111',
+          date: '',
+          activityId: '',
+          eventId: '',
+          albumId: '',
+          author: 'female',
+        },
+      ],
+    },
+  ]) {
+    const data = { ...toMemories(fresh().data), ...collection };
+    assert.equal(isEmpty(data), false);
+    await assert.rejects(importRecords(assert.fail, { revision: 4, data }, legacy), /空的私人空间/);
+  }
+});
+
+test('导入旧版活动时按当前身份记录日记，保留云端 MBTI 和原始数据', async () => {
+  const data = toMemories(fresh().data);
+  data.mbti = { male: 'INTJ', female: 'INFP' };
+  const legacy = fresh().data;
+  legacy.mbti = { male: '', female: 'ESFP' };
+  legacy.activities.push({ id: 'a', title: '读书', score: 4, notes: '', plan: '', companions: '' });
+  legacy.logs.push({ id: 'note', activityId: 'a', date: '2025-05-03', diary: '图书馆', companions: '' });
+  const result = await importRecords(
+    async (method, request) => {
+      assert.equal(method, 'cloudWrite');
+      assert.equal(request.revision, 5);
+      return { ...request, revision: 6 };
+    },
+    { revision: 5, data },
+    legacy,
+    'female',
+  );
+  assert.deepEqual(result.data.mbti, data.mbti);
+  assert.deepEqual(result.data.logs[0], { ...legacy.logs[0], author: 'female', eventId: '', albumId: '' });
+  assert.deepEqual(result.data.photos, []);
+  assert.ok(!Object.hasOwn(legacy.logs[0], 'author'));
+  assert.deepEqual(data.logs, []);
+  await assert.rejects(importRecords(assert.fail, { revision: 5, data }, legacy, 'other'));
+});
+
+test('保存时遭遇连续并发更新，以最新云端为准合并，不复活已删照片或覆盖新日记', async () => {
+  const data = toMemories(fresh().data);
+  data.albums.push({ id: 'x', title: '暑假' });
+  const desired = structuredClone(data);
+  removeRecord(desired, 'albums', 'x');
+  const remote = structuredClone(data);
+  const tags = { activityId: '', albumId: 'x', eventId: '', date: '', author: 'female' };
+  remote.photos.push({ ...tags, id: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' });
+  remote.logs.push({ ...tags, id: 'note', diary: '海岛', companions: '' });
+  let revision = 3;
+  const result = await saveDocument(
+    async (method, request) => {
+      if (method === 'cloudRead') return { revision, data: structuredClone(remote) };
+      assert.equal(method, 'cloudWrite');
+      if (request.revision === 3) {
+        revision++;
+        remote.photos = [];
+        remote.logs[0].diary = '海岛的奇遇';
+      }
+      if (revision !== request.revision) throw Error('CONFLICT');
+      return { revision: revision + 1, data: request.data };
+    },
+    { revision: 2, data },
+    desired,
+    assert.fail,
+  );
+  assert.equal(result.revision, 5);
+  assert.deepEqual(result.data.photos, []);
+  assert.deepEqual(result.data.albums, []);
+  assert.deepEqual(result.data.logs, [{ ...remote.logs[0], albumId: '' }]);
+});
 test('服务错误不得确认保存，错误版本和意外字段均拒绝', async () => {
   const { base, desired } = pair();
   await assert.rejects(
@@ -55,4 +136,30 @@ test('服务错误不得确认保存，错误版本和意外字段均拒绝', as
   );
   assert.throws(() => snapshot({ ...base, revision: -1 }));
   assert.throws(() => snapshot({ ...base, data: { ...base.data, token: 'fixture' } }));
+});
+
+test('已升级相册后遇到旧格式响应，不能将缺失的回忆当作删除或确认保存', async () => {
+  const base = { revision: 3, data: toMemories(fresh().data) };
+  base.data.albums.push({ id: 'x', title: '合影' });
+  const old = { revision: 4, data: fresh().data };
+  await assert.rejects(saveDocument(assert.fail, base, old.data, assert.fail), /相册/);
+  await assert.rejects(
+    saveDocument(async () => old, base, base.data, assert.fail),
+    /相册/,
+  );
+  let writes = 0;
+  await assert.rejects(
+    saveDocument(
+      async (method) => {
+        if (method === 'cloudRead') return old;
+        writes++;
+        throw Error('CONFLICT');
+      },
+      base,
+      base.data,
+      assert.fail,
+    ),
+    /相册/,
+  );
+  assert.equal(writes, 1);
 });

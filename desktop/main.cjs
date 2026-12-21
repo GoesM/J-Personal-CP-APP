@@ -85,6 +85,10 @@ async function invoke(method, args) {
       return true;
     case 'cloudRead':
     case 'cloudWrite':
+    case 'cloudMediaPut':
+    case 'cloudMediaGet':
+    case 'cloudAudit':
+    case 'cloudTrack':
     case 'cloudConnect':
       if (testing) throw Error('测试时已禁用网络。');
       return cloud(method, args);

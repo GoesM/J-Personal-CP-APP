@@ -86,14 +86,27 @@ export function cycleInfo(records, prefs) {
 export function monthMap(data, prefs, from, to, today) {
   const map = new Map();
   function add(d, entry) {
-    if (!between(d, from, to)) return;
+    if (!d || !between(d, from, to)) return;
     if (!map.has(d)) map.set(d, []);
     map.get(d).push(entry);
   }
   for (const e of eventsFrom(data, from)) add(e.date, { ...e, type: 'events' });
   for (const a of data.activities) if (a.plan) add(a.plan, { ...a, type: 'activities' });
-  for (const l of data.logs)
-    add(l.date, { ...l, type: 'logs', title: data.activities.find((a) => a.id === l.activityId)?.title });
+  const titles = (items) => new Map(items.map((item) => [item.id, item.title]));
+  const activities = titles(data.activities),
+    events = titles(data.events),
+    albums = titles(data.albums ?? []);
+  for (const type of ['logs', 'photos']) {
+    for (const item of data[type] ?? []) {
+      if (!item.date || !between(item.date, from, to)) continue;
+      const title =
+        activities.get(item.activityId) ||
+        events.get(item.eventId) ||
+        albums.get(item.albumId) ||
+        (type === 'logs' ? '日记' : '照片');
+      add(item.date, { ...item, type, title });
+    }
+  }
   const c = cycleInfo(data.cycles, prefs);
   for (let d = from; d <= to; d = move(d, 1)) {
     const r = data.cycles.find((item) => between(d, item.start, item.end || item.start));
@@ -106,7 +119,8 @@ export function monthMap(data, prefs, from, to, today) {
 }
 export function sortedActivities(data) {
   const counts = new Map();
-  for (const log of data.logs) counts.set(log.activityId, (counts.get(log.activityId) || 0) + 1);
+  for (const log of data.logs)
+    if (log.activityId) counts.set(log.activityId, (counts.get(log.activityId) || 0) + 1);
   return data.activities
     .map((a) => ({ ...a, count: counts.get(a.id) || 0 }))
     .sort(
@@ -154,6 +168,9 @@ export function schedule(data, prefs, today) {
 export function updateInfo(release, installed, platform) {
   const version = release.tag_name?.match(/^v(\d+\.\d+\.\d+)$/)?.[1];
   if (!version || release.draft || release.prerelease) throw Error('暂时没有可用的正式版本。');
+  // The release numbering restarted at 0.0.1. A previous 1.x package may
+  // still be marked as latest while the new channel is being published.
+  if (installed.startsWith('0.0.') !== version.startsWith('0.0.')) return null;
   const parts = installed.split('.');
   const cmp = version
     .split('.')

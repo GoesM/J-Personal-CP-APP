@@ -1,6 +1,9 @@
 package cn.goesm.jcp;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -10,11 +13,13 @@ import android.view.*;
 import android.webkit.*;
 import android.widget.*;
 import java.io.*;
+import java.util.LinkedHashSet;
 import java.util.concurrent.*;
 import org.json.*;
 
 public final class CoupleActivity extends Activity {
     private static final int NOTIFICATIONS = 32;
+    private static final int PICK_IMAGES = 33;
     private static final String PERMISSION = "android.permission.POST_NOTIFICATIONS";
     private static final String ORIGIN = "https://appassets.androidplatform.net";
     private static final ExecutorService local = Executors.newSingleThreadExecutor();
@@ -24,6 +29,8 @@ public final class CoupleActivity extends Activity {
     private ProgressBar loading;
     private Vault vault;
     private long permissionRequest = -1;
+    private ValueCallback<Uri[]> fileSelection;
+    private boolean multiple;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
@@ -37,7 +44,29 @@ public final class CoupleActivity extends Activity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setUseWideViewPort(true);
         settings.setDomStorageEnabled(true);
-        web.setWebChromeClient(new WebChromeClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                int mode = params.getMode();
+                if (fileSelection != null || !(ORIGIN + "/index.html").equals(v.getUrl()) ||
+                        (mode != FileChooserParams.MODE_OPEN && mode != FileChooserParams.MODE_OPEN_MULTIPLE)) {
+                    callback.onReceiveValue(null);
+                    return true;
+                }
+                fileSelection = callback;
+                multiple = mode == FileChooserParams.MODE_OPEN_MULTIPLE;
+                Intent picker = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*")
+                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try {
+                    startActivityForResult(picker, PICK_IMAGES);
+                } catch (ActivityNotFoundException | SecurityException unavailable) {
+                    completeSelection(null);
+                    Toast.makeText(CoupleActivity.this, "无法打开系统照片选择器", Toast.LENGTH_SHORT).show();
+                }
+                return true;
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override public void onPageFinished(WebView v, String url) {
                 if (isDestroyed()) return;
@@ -116,9 +145,50 @@ public final class CoupleActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        completeSelection(null);
         web.removeJavascriptInterface("CoupleNative");
         web.destroy();
         super.onDestroy();
+    }
+
+    private void completeSelection(Uri[] images) {
+        ValueCallback<Uri[]> callback = fileSelection;
+        fileSelection = null;
+        if (callback != null) callback.onReceiveValue(images);
+    }
+
+    // Only pass temporary, picker-granted content URIs to the form. Neither
+    // filesystem access nor general access to the photo library is needed.
+    private boolean readablePhoto(Uri uri) {
+        if (uri == null || !"content".equals(uri.getScheme()) || uri.getAuthority() == null ||
+                (getPackageName() + ".update").equals(uri.getAuthority()) ||
+                checkUriPermission(uri, android.os.Process.myPid(), android.os.Process.myUid(),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION) != PackageManager.PERMISSION_GRANTED) return false;
+        String type = getContentResolver().getType(uri);
+        return type != null && type.startsWith("image/") && !type.equals("image/svg+xml");
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent result) {
+        super.onActivityResult(requestCode, resultCode, result);
+        if (requestCode != PICK_IMAGES || fileSelection == null) return;
+        Uri[] selected = null;
+        if (resultCode == RESULT_OK && result != null) {
+            try {
+                LinkedHashSet<Uri> images = new LinkedHashSet<>();
+                ClipData clip = result.getClipData();
+                if (clip != null) {
+                    for (int i = 0; i < clip.getItemCount(); i++) images.add(clip.getItemAt(i).getUri());
+                } else {
+                    images.add(result.getData());
+                }
+                if (!images.isEmpty() && (multiple || images.size() == 1) &&
+                        images.stream().allMatch(this::readablePhoto)) selected = images.toArray(new Uri[0]);
+            } catch (RuntimeException ignored) {
+                // A third-party document provider may revoke access or return malformed metadata.
+            }
+            if (selected == null) Toast.makeText(this, "无法读取所选照片，请重新选择", Toast.LENGTH_SHORT).show();
+        }
+        completeSelection(selected);
     }
 
     private void reply(long id, Object value, String error) {
@@ -176,6 +246,7 @@ public final class CoupleActivity extends Activity {
                 case "save": vault.save(args.getJSONObject("state")); break;
                 case "setCoupleIcon": value = CoupleIcons.set(this, args == null ? null : args.opt("key")); break;
                 case "cloudInfo": case "cloudConnect": case "cloudRead": case "cloudWrite": case "cloudForget":
+                case "cloudMediaGet": case "cloudMediaPut": case "cloudTrack": case "cloudAudit":
                     value = Cloud.invoke(vault, method, args); break;
                 case "latest": value = GitHub.latest(); break;
                 case "download": {

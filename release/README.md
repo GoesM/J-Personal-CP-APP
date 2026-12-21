@@ -1,32 +1,34 @@
-# 发行说明
+# J人情侣APP v0.0.1 · 照片与日记
 
-## J人情侣APP v1.2.0 · 情侣图标
+**v1.2.0 之后，Demo 从 v0.0.1 重新编号。** 旧版无法识别此次更新，请先迁移服务器，再手动安装。
 
-打开「设置 → 情侣图标」，分别点选两人的 MBTI。男生在左，女生在右。中央会即时预览，点「保存并应用」即可更换图标。支持同型配对和全部 256 种有序组合。任一方未选时显示默认爱心，选择「恢复默认」并保存可同时清空两项。
+## 回忆册
 
-- 选择随私人空间同步。另一台设备打开或刷新应用时会自动应用。退出登录只恢复本机默认图标。
-- Android 更换启动图标。个别手机桌面刷新有延迟，若原快捷方式消失，请从应用列表重新拖出。
-- Windows 更新窗口、托盘和指向当前程序的桌面快捷方式。EXE 文件图标仍为默认爱心。
-- 自托管用户请先更新服务端，原有数据和设备码继续使用。未升级的 v1.1.0 客户端仍可读写原有记录。
+照片和日记共用时间线，也能单独查看。可按 **日期、活动、节日、子相册** 分组。四个标签都可选填，未填的归入「其他」。
 
-[图标预览](https://github.com/GoesM/J-Personal-CP-APP/blob/v1.2.0/docs/preview/mbti.png) · 人物来自 16Personalities / NERIS Analytics Limited，配对布局由 [J-Persona-Design](https://github.com/GoesM/J-Persona-Design/blob/db2a470be8a9c72a4ffda3707bcff0b0c74ed99b/COUPLE.md) 适配。
+- **上传照片**　每批最多 12 张 JPG、PNG 或 WebP，单张最多 50 MiB，标签整批生效。上传前会压缩为长边不超过 2560 像素的 JPEG。请另行备份原片。
+- **写日记**　可以独立记录或关联活动。每篇关联日记计一次活动，照片不计次。有日期的回忆会显示在日历上。删除活动、节日或子相册只解除关联，回忆仍在。
+- **换合照**　在「设置 → 首页合照」选择或上传照片。首页和加载页共用这张照片，另一台设备刷新后同步。本机只持久缓存一张合照缩略图。
+- **看日志**　在「设置」里切换本机使用者，查看双方的操作日志。使用者由本机选择，切换后原作者不变。双方都能查看和编辑照片、日记和经期等记录。
 
-### 从 v1.0.0 迁移
+## 升级顺序
 
-1. 若使用旧版 GitHub 私有仓库，请先用旧版同步一次，确认一台设备上的记录完整。新版不再访问旧数据仓库。
-2. 在这台设备上保留应用数据升级。Android 请覆盖安装。登录后先打开「私人空间 → 导入旧版记录」，核对地址并确认导入。
-3. 只有云空间为空时才能导入。核对迁移结果后再连接其他设备，按需撤销旧版专用令牌。旧仓库及历史不会自动删除。
+1. 备好两端安装包。管理员按[部署手册](https://github.com/GoesM/J-Personal-CP-APP/blob/main/server/README.md)备份数据库、更新服务和依赖，执行 `manage.py migrate --dry-run` 检查。确认通过后暂停编辑，更新备份并执行 `manage.py migrate`。首次部署也需要迁移。
+2. 手动升级两端。迁移后 v1.1.0、v1.2.0 只读，看不到照片、子相册及缺少日期或活动的日记。
+3. 各端选择「男方」或「女方」并核对记录。原设备码继续有效。旧云端日记与可重建的历史操作统一标为男方，无法据此确认实际操作人。
 
-### 安装包
+仍在用 v1.0.0 的 GitHub 同步时，请先同步完整记录，保留应用数据升级。登录空空间并选择使用者后，点「私人空间 → 导入旧版记录」。导入的日记按本机使用者标记。旧仓库与历史不会自动删除。
+
+## 安装与校验
 
 | 文件 | 使用方式 |
 | --- | --- |
-| `J-Personal-CP-1.2.0-android.apk` | Android 8 及以上，建议使用新版系统 WebView。安装时按系统提示确认。 |
-| `J-Personal-CP-1.2.0-win-x64.zip` | Windows 10/11 x64。解压整个目录，运行 `J人情侣APP.exe`。EXE 未做 Authenticode 签名，Windows 可能显示未知发布者。 |
-| `SHA256SUMS.txt` | 包含上述两个安装包的 SHA-256，可用 PowerShell 的 `Get-FileHash` 核对。 |
+| `J-Personal-CP-0.0.1-android.apk` | Android 8 及以上。内部版本号为 `2000001`，用同签名 APK 覆盖安装。 |
+| `J-Personal-CP-0.0.1-win-x64.zip` | Windows 10/11 x64。退出旧版，解压到新目录，运行 `J人情侣APP.exe`，更新快捷方式。EXE 未签名，系统可能提示未知发布者。 |
+| `SHA256SUMS.txt` | 用 PowerShell 的 `Get-FileHash` 核对相应安装包的 SHA-256。 |
 
-在「设置 → 检查更新」查看新版本。下载后校验发行附件的 SHA-256。Android 还会检查包名、版本和签名，再打开系统安装器。Windows 会打开下载目录，退出旧版本后解压新版到新目录即可，保留原 Windows 账户下的应用数据。
+「设置 → 检查更新」仅匹配更高的 `0.0.x` 版本，下载后校验 SHA-256。
 
-**隐私提醒**　同一空间的授权设备可以查看和编辑包括经期、日记在内的全部记录。服务器数据库以明文保存业务内容，保留最近 30 个版本。请妥善保管设备码和备份。Windows 完全退出后不会提醒，Android 可能受省电策略影响。经期预计日期仅供参考。
+**隐私提醒**　启动时可能显示上次的合照。删除记录后，历史版本、日志或备份仍可能留有相关信息。请妥善保管设备码和备份。
 
-[使用说明](https://github.com/GoesM/J-Personal-CP-APP#readme) · [部署手册](https://github.com/GoesM/J-Personal-CP-APP/blob/main/server/README.md) · [更新历史](https://github.com/GoesM/J-Personal-CP-APP/blob/main/docs/CHANGELOG.md)
+[使用说明](https://github.com/GoesM/J-Personal-CP-APP#readme) · [更新历史](https://github.com/GoesM/J-Personal-CP-APP/blob/main/docs/CHANGELOG.md)

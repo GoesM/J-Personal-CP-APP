@@ -63,6 +63,52 @@ test('按照共同兴趣排序，删除记录即时减数', () => {
   data.logs.pop();
   assert.equal(sortedActivities(data)[0].count, 1);
 });
+
+test('日历只标注有日期的日记和照片，活动次数只看关联日记', () => {
+  const { data, prefs } = fresh();
+  data.activities = [{ id: 'a', title: '徒步', score: 4 }];
+  data.albums = [{ id: 'x', title: '北京' }];
+  const date = '2026-05-03';
+  data.logs = [
+    { id: 'one', date, activityId: 'a' },
+    { id: 'two', date: '', activityId: 'a' },
+    { id: 'other', date, activityId: '' },
+  ];
+  data.photos = [
+    { id: 'p', date, activityId: 'a' },
+    { id: 'q', date: '', activityId: 'a' },
+    { id: 'r', date, albumId: 'x' },
+    { id: 's', date },
+    { id: 't', date: '2026-06-01' },
+  ];
+  const map = monthMap(data, prefs, '2026-05-01', '2026-05-31');
+  assert.deepEqual([...map.keys()], [date]);
+  assert.deepEqual(
+    map.get(date).map((row) => [row.id, row.type, row.title]),
+    [
+      ['one', 'logs', '徒步'],
+      ['other', 'logs', '日记'],
+      ['p', 'photos', '徒步'],
+      ['r', 'photos', '北京'],
+      ['s', 'photos', '照片'],
+    ],
+  );
+  assert.equal(sortedActivities(data)[0].count, 2);
+  data.logs[1].activityId = '';
+  assert.equal(sortedActivities(data)[0].count, 1);
+});
+
+test('新版本只跟随 0.0.x 序列，忽略旧 1.x 安装包', () => {
+  const build = (version) => ({
+    tag_name: 'v' + version,
+    assets: [{ name: 'J-Personal-CP-' + version + '-win-x64.zip', digest: 'sha256:' + '1'.repeat(64) }],
+  });
+  for (const version of ['1.0.0', '1.2.0', '0.1.0', '0.0.1'])
+    assert.equal(updateInfo(build(version), '0.0.1', 'windows'), null);
+  assert.equal(updateInfo(build('0.0.1'), '1.2.0', 'windows'), null);
+  assert.equal(updateInfo(build('0.0.10'), '0.0.9', 'windows').version, '0.0.10');
+  assert.throws(() => updateInfo({ ...build('0.0.2'), prerelease: true }, '0.0.1', 'windows'));
+});
 test('更新只匹配更高的稳定版本、正确平台与完整校验码', () => {
   const release = {
     tag_name: 'v1.10.0',

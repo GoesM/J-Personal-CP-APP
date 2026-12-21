@@ -8,11 +8,17 @@ const flag = (v) => typeof v === 'boolean';
 const integer = (v, min, max) => Number.isInteger(v) && min <= v && v <= max;
 const score = (v) => integer(v, 1, 5);
 function date(v) {
-  if (!text(v) || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  if (!text(v) || !/^\d{4}-\d{2}-\d{2}$/.test(v) || v.startsWith('0000')) return false;
   const d = new Date(v + 'T00:00:00Z');
   return Number.isFinite(d.valueOf()) && d.toISOString().slice(0, 10) === v;
 }
 const optionalDate = (v) => v === '' || date(v);
+const tag = (v) => v === '' || identifier(v);
+const author = (v) => v === 'male' || v === 'female';
+const photoId = (v) => text(v) && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(v);
+const memory = { date: optionalDate, activityId: tag, eventId: tag, albumId: tag, author };
+const links = { activityId: 'activities', eventId: 'events', albumId: 'albums' };
+const references = { ...links, coverId: 'photos' };
 const byStart = (a, b) => a.start.localeCompare(b.start);
 const endOf = (cycle) => cycle.end || cycle.start;
 const shape = {
@@ -28,9 +34,13 @@ const shape = {
   },
   activities: { id: identifier, title, score, companions: text, plan: optionalDate, notes: text },
   logs: { id: identifier, activityId: identifier, date, diary: text, companions: text },
+  diaries: { id: identifier, ...memory, diary: text, companions: text },
+  photos: { id: photoId, ...memory },
+  albums: { id: identifier, title: (v) => title(v) && [...v].length <= 40 },
   cycles: { id: identifier, start: date, end: optionalDate },
 };
 const lists = ['events', 'activities', 'logs', 'cycles'];
+const memoryLists = [...lists, 'albums', 'photos'];
 const empty = () => ({ version: 1, profile: {}, events: [], activities: [], logs: [], cycles: [] });
 const has = (value, field) => Object.prototype.hasOwnProperty.call(value, field);
 const plain = (v) =>
@@ -54,29 +64,66 @@ function checkFields(kind, row) {
   if (kind === 'cycles') check(!row.end || row.end >= row.start);
 }
 export function validate(data) {
+  check(plain(data));
+  const memories = has(data, 'albums');
+  const keys = Object.keys(empty());
+  if (memories) keys.push('mbti', 'albums', 'photos', 'coverId');
+  else if (has(data, 'mbti')) keys.push('mbti');
   check(
-    plain(data) &&
-      data.version === 1 &&
-      Object.keys(data).length === Object.keys(empty()).length + Number(has(data, 'mbti')) &&
-      Object.keys(empty()).every((key) => has(data, key)),
+    data.version === 1 && Object.keys(data).length === keys.length && keys.every((key) => has(data, key)),
   );
   if (has(data, 'mbti')) checkFields('mbti', data.mbti);
   check(plain(data.profile));
   if (Object.keys(data.profile).length) checkFields('profile', data.profile);
   const ids = {};
-  for (const kind of lists) {
+  for (const kind of memories ? memoryLists : lists) {
     check(Array.isArray(data[kind]));
     ids[kind] = new Set();
     for (const row of data[kind]) {
-      checkFields(kind, row);
+      checkFields(memories && kind === 'logs' ? 'diaries' : kind, row);
       check(!ids[kind].has(row.id));
       ids[kind].add(row.id);
-      if (kind === 'logs') check(ids.activities.has(row.activityId));
+      if (!memories && kind === 'logs') check(ids.activities.has(row.activityId));
     }
+  }
+  if (memories) {
+    check(data.coverId === '' || ids.photos.has(data.coverId));
+    for (const [field, parent] of Object.entries(links))
+      for (const kind of ['logs', 'photos'])
+        for (const row of data[kind]) check(row[field] === '' || ids[parent].has(row[field]));
   }
   const ordered = [...data.cycles].sort(byStart);
   if (ordered.some((cycle, i) => i && cycle.start <= endOf(ordered[i - 1]))) {
     throw Error('同一份数据中有经期日期重叠，请先核对记录。');
+  }
+  return data;
+}
+
+// Upgrade only complete, validated old documents. A partial new document
+// could contain lost photos or tags and must never be filled in implicitly.
+export function toMemories(data, actor = 'male') {
+  check(author(actor));
+  const result = structuredClone(validate(data));
+  if (has(result, 'albums')) return result;
+  result.mbti ??= { male: '', female: '' };
+  result.albums = [];
+  result.photos = [];
+  result.coverId = '';
+  for (const log of result.logs) Object.assign(log, { author: actor, eventId: '', albumId: '' });
+  return result;
+}
+
+// Mutate the editor's draft only. Tags never own the linked diary or photo.
+export function removeRecord(data, kind, id) {
+  check(memoryLists.includes(kind) && Array.isArray(data[kind]) && identifier(id));
+  if (kind === 'activities' && !has(data, 'albums') && data.logs.some((log) => log.activityId === id))
+    Object.assign(data, toMemories(data));
+  data[kind] = data[kind].filter((item) => item.id !== id);
+  if (kind === 'photos' && data.coverId === id) data.coverId = '';
+  for (const [field, parent] of Object.entries(links)) {
+    if (kind !== parent) continue;
+    for (const rows of [data.logs, data.photos ?? []])
+      for (const row of rows) if (row[field] === id) row[field] = '';
   }
   return data;
 }
@@ -96,6 +143,15 @@ const labels = {
   events: '纪念日',
   activities: '活动',
   logs: '活动记录',
+  diaries: '日记',
+  albums: '子相册',
+  photos: '照片',
+  cover: '相册',
+  coverId: '封面照片',
+  albumId: '所属子相册',
+  activityId: '关联活动',
+  eventId: '关联纪念日',
+  author: '记录人',
   cycles: '经期',
   nameA: '第一位昵称',
   nameB: '第二位昵称',
@@ -117,11 +173,28 @@ const groups = {
   events: [['title'], ['month', 'day', 'lunar'], ['remind']],
   activities: [['title'], ['score'], ['companions'], ['plan'], ['notes']],
   logs: [['date'], ['diary'], ['companions']],
+  diaries: [['date'], ['diary'], ['companions'], ['activityId'], ['eventId'], ['albumId'], ['author']],
+  photos: [['date'], ['activityId'], ['eventId'], ['albumId'], ['author']],
+  albums: [['title']],
+  cover: [['coverId']],
   cycles: [['start', 'end']],
 };
 const fieldName = ([key]) => (key === 'month' ? '每年日期' : key === 'start' ? '经期日期' : labels[key]);
-function fieldValue([key], row) {
+const authorName = (value) => (value === 'male' ? '男生' : '女生');
+function memoryTitle(row) {
+  const hint = has(row, 'diary') ? row.diary.slice(0, 28) : '#' + row.id.slice(-8);
+  return [row.date || '未标日期', authorName(row.author), hint].filter(Boolean).join(' · ');
+}
+function fieldValue([key], row, maps) {
+  if (has(references, key)) {
+    if (!row[key]) return key === 'coverId' ? '默认封面' : '未关联';
+    const item = maps[references[key]].get(row[key]);
+    if (!item) return '已解除关联';
+    return key === 'coverId' ? memoryTitle(item) : item.title;
+  }
   switch (key) {
+    case 'author':
+      return authorName(row.author);
     case 'month':
       return (row.lunar ? '农历' : '公历') + row.month + '月' + row.day + '日';
     case 'start':
@@ -136,8 +209,8 @@ function fieldValue([key], row) {
       return row[key] || '未填写';
   }
 }
-function summary(kind, row) {
-  const lines = groups[kind].map((keys) => fieldName(keys) + ' · ' + fieldValue(keys, row));
+function summary(kind, row, maps) {
+  const lines = groups[kind].map((keys) => fieldName(keys) + ' · ' + fieldValue(keys, row, maps));
   if (kind === 'activities' && row.logs?.length) {
     lines.push('关联记录 ' + row.logs.length + ' 次');
     for (const log of row.logs) lines.push(summary('logs', log));
@@ -146,7 +219,10 @@ function summary(kind, row) {
 }
 function index(data) {
   const maps = {};
-  for (const kind of lists) maps[kind] = new Map(data[kind].map((row) => [row.id, row]));
+  for (const kind of memoryLists) {
+    if (data[kind]) maps[kind] = new Map(data[kind].map((row) => [row.id, row]));
+  }
+  if (maps.albums) return maps;
   maps.byActivity = new Map();
   for (const row of data.logs) {
     if (!maps.byActivity.has(row.activityId)) maps.byActivity.set(row.activityId, new Map());
@@ -186,18 +262,25 @@ function overlappingCycles(left, right) {
 // choice. No input is modified and no write is attempted by the review step.
 export function merge(base, local, remote, choices = {}) {
   if (base && !remote) throw Error('原有云端记录已消失，请重新加载。');
-  const data = [validate(base ?? empty()), validate(local), validate(remote ?? empty())];
+  const originals = [validate(base ?? empty()), validate(local), validate(remote ?? empty())];
+  // Once an editor has seen albums, a response without them is not a
+  // request to delete every photo or to clear all diary metadata.
+  if (base?.albums && (!local.albums || !remote.albums))
+    throw Error('相册数据缺失，请检查应用和服务器版本后重新加载。');
+  const memories = originals.some((item) => has(item, 'albums'));
+  const data = originals.map((item) => (memories && !item.albums ? toMemories(item) : item));
   const indexes = data.map(index);
-  // Moving a diary to a different parent under the same ID would otherwise
-  // be interpreted as an unrelated deletion and insertion.
-  const parents = new Map();
-  for (const snapshot of data) {
-    for (const log of snapshot.logs) {
-      check(!parents.has(log.id) || parents.get(log.id) === log.activityId);
-      parents.set(log.id, log.activityId);
+  // Only the old format owned diaries through their parent activity.
+  if (!memories) {
+    const parents = new Map();
+    for (const snapshot of data) {
+      for (const log of snapshot.logs) {
+        check(!parents.has(log.id) || parents.get(log.id) === log.activityId);
+        parents.set(log.id, log.activityId);
+      }
     }
   }
-  const merged = empty(),
+  const merged = memories ? toMemories(empty()) : empty(),
     changes = [];
   let unresolved = 0;
   function resolve(kind, title, field, values, format) {
@@ -206,7 +289,7 @@ export function merge(base, local, remote, choices = {}) {
     const source = equal(left, before) ? 'remote' : equal(right, before) ? 'local' : 'conflict';
     const action = !before ? 'add' : !left || !right ? 'delete' : 'edit';
     const id = 'change-' + changes.length;
-    const display = (value) => (value ? format(value) : before ? '已删除' : '无');
+    const display = (value, side) => (value ? format(value, indexes[side]) : before ? '已删除' : '无');
     changes.push({
       id,
       kind: labels[kind],
@@ -215,9 +298,9 @@ export function merge(base, local, remote, choices = {}) {
       source,
       action,
       deletion: !before ? null : !left ? 'local' : !right ? 'remote' : null,
-      base: before ? format(before) : '无',
-      local: display(left),
-      remote: display(right),
+      base: before ? format(before, indexes[0]) : '无',
+      local: display(left, 1),
+      remote: display(right, 2),
     });
     const choice = source === 'conflict' ? choices[id] : source;
     if (choice !== 'local' && choice !== 'remote') unresolved++;
@@ -225,13 +308,23 @@ export function merge(base, local, remote, choices = {}) {
   }
   function row(kind, rows, title) {
     if (rows.some((item) => !item)) {
-      const result = resolve(kind, title, '整条记录', rows, (item) => summary(kind, item));
+      const result = resolve(kind, title, '整条记录', rows, (item, maps) => summary(kind, item, maps));
       return result && { ...result };
     }
     const result = { ...rows[0] };
     for (const keys of groups[kind]) {
       const values = rows.map((item) => select(item, keys));
-      const chosen = resolve(kind, title, fieldName(keys), values, (value) => fieldValue(keys, value));
+      // Clearing a link as part of deleting its parent is not a separate
+      // edit. A concurrent move wins, and keeping a parent keeps its links.
+      const key = keys[0];
+      if (has(references, key) && values[0][key]) {
+        for (const side of [1, 2])
+          if (!values[side][key] && !indexes[side][references[key]].has(values[0][key]))
+            values[side][key] = values[0][key];
+      }
+      const chosen = resolve(kind, title, fieldName(keys), values, (value, maps) =>
+        fieldValue(keys, value, maps),
+      );
       Object.assign(result, chosen);
     }
     return result;
@@ -246,7 +339,10 @@ export function merge(base, local, remote, choices = {}) {
     );
   }
   const linked = overlappingCycles(data[1].cycles, data[2].cycles);
-  for (const kind of ['events', 'cycles', 'activities']) {
+  const kinds = memories
+    ? ['events', 'cycles', 'activities', 'albums', 'logs', 'photos']
+    : ['events', 'cycles', 'activities'];
+  for (const kind of kinds) {
     const maps = indexes.map((s) => s[kind]);
     for (const id of union(maps[1], maps[2])) {
       if (kind === 'cycles' && linked.has(id)) {
@@ -267,9 +363,9 @@ export function merge(base, local, remote, choices = {}) {
       }
       const rows = maps.map((map) => map.get(id));
       const original = rows.find(Boolean);
-      const title = kind === 'cycles' ? original.start : original.title;
-      if (kind !== 'activities') {
-        const result = row(kind, rows, title);
+      const title = original.start || original.title || memoryTitle(original);
+      if (memories || kind !== 'activities') {
+        const result = row(kind === 'logs' ? 'diaries' : kind, rows, title);
         if (result) merged[kind].push(result);
         continue;
       }
@@ -294,9 +390,25 @@ export function merge(base, local, remote, choices = {}) {
       }
     }
   }
-  // Preserve remote diary order across activities, avoiding a no-op commit.
-  const order = new Map(data[2].logs.map((entry, i) => [entry.id, i]));
-  merged.logs.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+  if (memories) {
+    merged.coverId = row(
+      'cover',
+      data.map(({ coverId }) => ({ coverId })),
+      '我们的相册',
+    ).coverId;
+    // Resolve references after all choices, including concurrent inserts:
+    // deleting a tag must never erase someone else's photo or diary.
+    for (const [field, parent] of Object.entries(links)) {
+      const kept = new Set(merged[parent].map((item) => item.id));
+      for (const rows of [merged.logs, merged.photos])
+        for (const item of rows) if (item[field] && !kept.has(item[field])) item[field] = '';
+    }
+    if (!merged.photos.some((item) => item.id === merged.coverId)) merged.coverId = '';
+  } else {
+    // Preserve remote diary order across activities, avoiding a no-op commit.
+    const order = new Map(data[2].logs.map((entry, i) => [entry.id, i]));
+    merged.logs.sort((a, b) => (order.get(a.id) ?? Infinity) - (order.get(b.id) ?? Infinity));
+  }
   if (linked.size) {
     const position = new Map(data[2].cycles.map((entry, i) => [entry.id, i]));
     merged.cycles.sort((a, b) => (position.get(a.id) ?? Infinity) - (position.get(b.id) ?? Infinity));

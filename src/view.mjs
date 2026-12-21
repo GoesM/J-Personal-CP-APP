@@ -1,3 +1,4 @@
+import { bookPage, actorName } from './book.mjs';
 import { iconPath, iconKey } from './mbti.mjs';
 import {
   createElement,
@@ -31,6 +32,11 @@ import {
   Camera,
   Music,
   TentTree,
+  FolderHeart,
+  UserRound,
+  ImagePlus,
+  Images,
+  History,
   CakeSlice,
 } from 'lucide';
 import {
@@ -80,6 +86,11 @@ const icons = {
   Camera,
   Music,
   TentTree,
+  FolderHeart,
+  UserRound,
+  ImagePlus,
+  Images,
+  History,
   CakeSlice,
 };
 const cache = {};
@@ -123,6 +134,7 @@ const navs = {
 export const types = {
   events: ['CalendarHeart', 'violet', '纪念日'],
   activities: ['MapPin', 'blue', '计划'],
+  photos: ['Camera', 'sky', '照片'],
   logs: ['BookHeart', 'mint', '回忆'],
   cycles: ['Droplets', 'rose', '经期'],
   predicted: ['Droplets', 'rose', '预计'],
@@ -171,12 +183,12 @@ export function hero(data, today) {
   const label = since
     ? `${nick(nameA || '我')} <i>${icon('Heart', 16)}</i> ${nick(nameB || '你')}`
     : '我们的故事';
-  return `<section class="hero"><img src="winter.svg" alt=""><div class="story"><button class="pair" ${act('profile')}>${label}${icon('Pencil', 14)}</button>
+  return `<section class="hero">${data.coverId ? `<img class="cover-art" data-media="${esc(data.coverId)}" data-full alt="首页合照">` : placeholder()}<div class="story"><button class="pair" ${act('profile')}>${label}${icon('Pencil', 14)}</button>
  ${
    since
      ? `<h1>在一起 <strong>${diff(since, today) + 1}</strong> 天</h1><span>${icon('CalendarHeart', 16)} 从 ${showDate(since, true)} 开始</span>`
      : `<h1>相遇的那一天</h1>${btn('profile', '设置在一起的日子', 'Heart', 'primary')}`
- }</div></section>`;
+ }</div><button class="cover-button" ${act('cover')}>${icon('Camera', 16)}${data.coverId ? '更换合照' : '添加合照'}</button></section>`;
 }
 function home(state, u) {
   const { data, prefs } = state,
@@ -385,18 +397,19 @@ function activities(state, u) {
  }`;
 }
 export function logList(data, activityId = '') {
-  let group = '';
+  let group = null;
   return data.logs
     .filter((l) => !activityId || l.activityId === activityId)
     .sort((a, b) => b.date.localeCompare(a.date))
     .map((l) => {
       const ym = l.date.slice(0, 7),
         a = data.activities.find((a) => a.id === l.activityId);
-      const title = group !== ym ? `<h3>${year(l.date)} 年 ${month(l.date)} 月</h3>` : '';
+      const title =
+        group !== ym ? (!ym ? '<h3>未填日期</h3>' : `<h3>${year(l.date)} 年 ${month(l.date)} 月</h3>`) : '';
       group = ym;
       return (
         title +
-        `<button class="entry" ${act('logs', l.id)}><span class="stamp">${day(l.date)}<small>周${weekdays[weekday(l.date)]}</small></span><span class="fill"><b>${esc(a.title)}</b><small>${esc(l.companions || '只有我们俩')}</small><span class="diary">${esc(l.diary)}</span></span>${icon('Pencil', 16)}</button>`
+        `<button class="entry" ${act('logs', l.id)}><span class="stamp">${l.date ? day(l.date) : '—'}<small>${l.date ? '周' + weekdays[weekday(l.date)] : ''}</small></span><span class="fill"><b>${esc(a?.title || '日记')}</b><small>${esc(l.companions || '只有我们俩')}</small><span class="diary">${esc(l.diary)}</span></span>${icon('Pencil', 16)}</button>`
       );
     })
     .join('');
@@ -413,13 +426,24 @@ function settings(state) {
         ? (pair.male || '未选') + ' × ' + (pair.female || '未选') + ' · 默认爱心'
         : '选择两人的 MBTI · 默认爱心';
   return `<div class="columns"><section class="card">${section('我们俩')}
+ ${row('identity', '', 'UserRound', 'blue', '本机使用者', actorName(state.actor) + ' · 点击切换')}
+ ${row('audit', '', 'History', 'violet', '操作日志', '查看两个人的修改记录')}
+ ${row('cover', '', 'Images', 'mint', '首页合照', '首页与加载页共用，所有设备同步')}
  ${row('profile', '', 'Heart', 'blue', profile.since ? (profile.nameA || '我') + ' 和 ' + (profile.nameB || '你') : '设置两人资料', profile.since ? showDate(profile.since, true) + ' 在一起' : '昵称与恋爱起始日')}
  <button class="row mt-entry" ${act('mbti')}><img src="${iconPath(pair)}" alt=""><span class="fill"><b>情侣图标</b><small>${esc(description)}</small></span>${icon('ChevronRight', 16)}</button>
  ${row('preferences', '', 'Bell', 'violet', '每日提醒与周期设置', prefs.enabled ? prefs.time + ' · ' + (prefs.discreet ? '隐藏通知详情' : '显示通知详情') : '系统通知已关闭')}
  ${row('sync', '', 'Cloud', 'mint', '私人空间', (status === 'online' ? '已连接 · ' : '离线 · ') + url)}</section>
  <section class="card">${section('关于应用')}${row('updates', '', 'Download', 'blue', '检查更新', 'J人情侣APP · v' + APP_VERSION)}
- <p>两人资料、MBTI、纪念日、经期、约会和日记保存在自己的服务器。所有已登录的设备都可以查看和修改。</p>
- <p>提醒偏好和加密的登录凭据仅保存在本机。</p></section></div>`;
+ <p>两人资料、MBTI、纪念日、经期、约会、回忆册和操作日志保存在自己的服务器。所有已登录的设备都可以查看和修改。</p>
+ <p>本机保存使用者选择、提醒偏好、加密的登录凭据和一张加载页合照缩略图。</p></section></div>`;
+}
+const placeholder = () => '<div class="cover-placeholder"><span>' + icon('Images', 46) + '</span></div>';
+export function loading(cover) {
+  return (
+    '<div class="entrance"><section><div class="snow-scene">' +
+    (cover ? '<img class="cached-cover" src="' + esc(cover) + '" alt="首页合照">' : placeholder()) +
+    '</div><div class="invitation"><div class="app-sign" role="status"><img src="icon.svg" alt="">正在连接私人空间…</div></div></section></div>'
+  );
 }
 export function welcome({ url, status }, hasLegacy) {
   const description =
@@ -429,7 +453,9 @@ export function welcome({ url, status }, hasLegacy) {
         ? '暂时连不上服务器。请检查网络，或打开私人空间重新连接。'
         : '用服务器地址和设备码登录，一起收藏纪念日、约会和小日记。';
   return (
-    '<div class="entrance"><section><div class="snow-scene"><img src="winter.svg" alt=""></div><div class="invitation"><div class="app-sign"><img src="icon.svg" alt="">J人情侣</div><h1>我们的私人空间</h1><p>' +
+    '<div class="entrance"><section><div class="snow-scene">' +
+    placeholder() +
+    '</div><div class="invitation"><div class="app-sign"><img src="icon.svg" alt="">J人情侣</div><h1>我们的私人空间</h1><p>' +
     description +
     '</p>' +
     (hasLegacy ? '<small>旧版记录仍在本机，登录后可确认导入。</small>' : '') +
@@ -445,15 +471,13 @@ export function page(state, u, canImport) {
     home: 'add',
     calendar: ['day-add', 'events', 'cycles'][u.tab],
     activities: 'activities',
-    logs: 'choose-log',
   }[current];
   const main = {
     home,
     calendar: calendarPage,
     activities,
     settings,
-    logs: () =>
-      `<section class="card memories">${logList(state.data) || empty('BookHeart', '第一篇回忆，留给你们', '记录约会的日期、同行人和小日记，按时间相聚在这里。', 'choose-log', '写一篇')}</section>`,
+    logs: () => bookPage(state.data, u.book),
   };
   return `<aside><button ${act('mbti')} class="brand" title="更换情侣图标"><img src="${iconPath(state.data.mbti)}" alt="">J人情侣</button><nav>${Object.entries(
     names,
@@ -463,6 +487,6 @@ export function page(state, u, canImport) {
       '',
     )}</nav><div class="side-end">${btn('sync', online ? '私人空间' : '连接中断', online ? 'CircleCheck' : 'Cloud', 'plain')}<small>J人情侣APP · ${APP_VERSION}</small></div></aside>
  <main><header><div><h1>${names[current]}</h1><time>${showDate(today, true)} · 星期${weekdays[weekday(today)]}</time></div>
- <div>${ib('sync', '私人空间', online ? 'CircleCheck' : 'Cloud')}${ib('reminder-list', '今日提醒', 'Bell')}${action ? btn(action, current === 'logs' ? '写回忆' : '添加', 'Plus', 'primary') : ''}</div></header>
+ <div>${ib('sync', '私人空间', online ? 'CircleCheck' : 'Cloud')}${ib('reminder-list', '今日提醒', 'Bell')}${action ? btn(action, '添加', 'Plus', 'primary') : ''}</div></header>
  ${!online ? btn('sync', '网络中断，当前显示上次读取的内容 · 重新连接', 'RefreshCw', 'cloud-banner') : canImport ? btn('sync', '发现本机旧版记录 · 查看导入选项', 'Cloud', 'cloud-banner') : ''}${main[current](state, u)}</main>`;
 }

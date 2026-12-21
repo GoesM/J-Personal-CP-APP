@@ -100,13 +100,74 @@ function pinnedConnection(endpoint, pin, signal) {
 }
 
 const validRevision = (v) => Number.isSafeInteger(v) && v >= 0;
-async function exchange(config, method, { revision, data } = {}) {
-  const put = method === 'cloudWrite';
-  if ((put || revision !== undefined) && !validRevision(revision)) throw Error('云端版本号无效。');
-  if (put && (!data || typeof data !== 'object' || Array.isArray(data))) throw Error('云端数据格式无效。');
-  const body = put ? Buffer.from(JSON.stringify({ revision, data })) : null;
+const validImage = (v) =>
+  typeof v === 'string' && v.length % 4 === 0 && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(v);
+const validId = (id) =>
+  typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+
+// Only validated IDs and page cursors may be included in URLs. Build bodies
+// field by field to avoid sending UI-only state or unrelated credentials.
+function cloudRequest(method, args = {}) {
+  const { revision, data, actor, action, id, image, thumb, before } = args;
+  if ((method === 'cloudWrite' || method === 'cloudTrack') && actor !== 'male' && actor !== 'female')
+    throw Error('请先选择本机身份。');
+  if ((method === 'cloudMediaGet' || method === 'cloudMediaPut') && !validId(id))
+    throw Error('照片编号无效。');
+  switch (method) {
+    case 'cloudConnect':
+    case 'cloudRead':
+      if (revision !== undefined && !validRevision(revision)) throw Error('云端版本号无效。');
+      return { query: 'features=memories', revision };
+    case 'cloudWrite':
+      if (!validRevision(revision)) throw Error('云端版本号无效。');
+      if (!data || typeof data !== 'object' || Array.isArray(data)) throw Error('云端数据格式无效。');
+      return { query: 'features=memories', payload: { revision, data, actor } };
+    case 'cloudMediaPut':
+      if (!validImage(image) || !validImage(thumb)) throw Error('请重新选择有效的 JPEG 照片。');
+      return { query: 'media=' + id, payload: { image, thumb } };
+    case 'cloudMediaGet':
+      if (typeof thumb !== 'boolean') throw Error('照片读取参数无效。');
+      return { query: (thumb ? 'thumb=' : 'media=') + id };
+    case 'cloudAudit':
+      if (!validRevision(before)) throw Error('记录页码无效。');
+      return { query: 'audit=' + before };
+    case 'cloudTrack':
+      if (!['identity', 'preferences', 'login', 'logout'].includes(action)) throw Error('操作类型无效。');
+      return { query: 'audit=0', payload: { actor, action } };
+    default:
+      throw Error('未知操作。');
+  }
+}
+
+function cloudResponse(method, result) {
+  switch (method) {
+    case 'cloudMediaPut':
+    case 'cloudTrack':
+      if (result?.ok !== true) throw Error();
+      return { ok: true };
+    case 'cloudMediaGet':
+      if (!validImage(result?.image)) throw Error();
+      return { image: result.image };
+    case 'cloudAudit':
+      if (!Array.isArray(result?.items) || typeof result.more !== 'boolean') throw Error();
+      return { items: result.items, more: result.more };
+    default:
+      if (
+        !validRevision(result?.revision) ||
+        !result.data ||
+        typeof result.data !== 'object' ||
+        Array.isArray(result.data)
+      )
+        throw Error();
+      return { revision: result.revision, data: result.data };
+  }
+}
+
+async function exchange(config, method, args) {
+  const { query, payload, revision } = cloudRequest(method, args);
+  const body = payload ? Buffer.from(JSON.stringify(payload)) : null;
   if (body?.length > maxWrite) throw Error('数据超过 4 MiB，无法保存。');
-  const endpoint = new URL(config.url + '/v1/data?features=mbti');
+  const endpoint = new URL(config.url + '/v1/data?' + query);
   const signal = AbortSignal.timeout(25000);
   let socket;
   let response;
@@ -126,7 +187,7 @@ async function exchange(config, method, { revision, data } = {}) {
       const req = https.request(
         endpoint,
         {
-          method: put ? 'PUT' : 'GET',
+          method: body ? 'PUT' : 'GET',
           headers,
           signal,
           ...(socket ? { createConnection: () => socket } : { agent: false, rejectUnauthorized: true }),
@@ -146,9 +207,11 @@ async function exchange(config, method, { revision, data } = {}) {
     const status = response.statusCode;
     if (status === 304 && method === 'cloudRead' && revision !== undefined) return null;
     if (status === 401 || status === 403) throw Error('UNAUTHORIZED');
+    if (status === 404 && method === 'cloudMediaGet') throw Error('云端未找到这张照片。');
     if (status === 409) throw Error('CONFLICT');
     if (status === 400 || status === 422) throw Error('数据未通过服务器校验，请核对记录格式。');
     if (status === 413) throw Error('数据过大，无法保存。');
+    if (status === 426) throw Error('云端接口版本不兼容，请更新私人空间服务和应用。');
     if (status === 429) throw Error('请求过于频繁，请稍后重试。');
     if (status !== 200) throw Error('云服务器响应异常，请检查服务地址和版本。');
     let bytes = 0;
@@ -159,15 +222,7 @@ async function exchange(config, method, { revision, data } = {}) {
         if (bytes > maxRead) throw Error();
         chunks.push(chunk);
       }
-      const result = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      if (
-        !validRevision(result?.revision) ||
-        !result.data ||
-        typeof result.data !== 'object' ||
-        Array.isArray(result.data)
-      )
-        throw Error();
-      return { revision: result.revision, data: result.data };
+      return cloudResponse(method, JSON.parse(Buffer.concat(chunks).toString('utf8')));
     } catch {
       throw Error('云端数据不完整或超过 5 MiB，请检查服务。');
     }
@@ -195,7 +250,6 @@ function cloudClient(store) {
     const stored = store.read('cloud');
     if (method === 'cloudInfo') return stored ? { url: cloudConfig(stored).url } : null;
     if (!stored) throw Error('UNAUTHORIZED');
-    if (!['cloudRead', 'cloudWrite'].includes(method)) throw Error('未知操作。');
     return exchange(cloudConfig(stored), method, args);
   }
   return (method, args = {}) => {

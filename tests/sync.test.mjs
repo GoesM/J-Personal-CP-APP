@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { merge, validate } from '../src/sync.mjs';
+import { merge, validate, toMemories, removeRecord } from '../src/sync.mjs';
 
 const blank = () => ({ version: 1, profile: {}, events: [], activities: [], logs: [], cycles: [] });
 const doc = () => ({
@@ -12,6 +12,176 @@ const doc = () => ({
   cycles: [{ id: 'c', start: '2025-03-01', end: '' }],
 });
 const copy = structuredClone;
+const photoId = (suffix) => 'a2d9ca3e-e325-4d67-8d0c-0647b076269' + suffix;
+function memories() {
+  const data = toMemories(doc(), 'female');
+  data.albums.push({ id: 'x', title: '夏天' });
+  Object.assign(data.logs[0], { albumId: 'x', eventId: 'e' });
+  data.photos.push({ id: photoId(1), albumId: 'x', author: 'male', date: '', activityId: 'a', eventId: 'e' });
+  data.coverId = photoId(1);
+  return data;
+}
+
+test('旧日记迁移补全标签与记录人，不修改源数据或重写已有记录人', () => {
+  const before = doc();
+  const data = toMemories(before, 'female');
+  assert.deepEqual(data.logs[0], { ...before.logs[0], author: 'female', albumId: '', eventId: '' });
+  assert.deepEqual(data.mbti, { male: '', female: '' });
+  assert.deepEqual(toMemories(validate(data), 'male'), data);
+  assert.equal(toMemories(before).logs[0].author, 'male');
+  assert.throws(() => toMemories(before, 'unknown'));
+  data.activities[0].title = '另一个活动';
+  assert.deepEqual(before, doc());
+  const remote = toMemories(before);
+  remote.logs[0].diary = '新版写的日记';
+  const local = doc();
+  local.logs[0].companions = '小贝';
+  const result = merge(before, local, remote);
+  assert.equal(result.unresolved, 0);
+  assert.deepEqual(result.merged.logs[0], { ...remote.logs[0], companions: '小贝' });
+});
+
+test('照片和日记允许空标签，拒绝残缺字段、非法照片标识、重复项和悬空关联', () => {
+  const data = memories();
+  for (const item of [data.logs[0], data.photos[0]])
+    Object.assign(item, { date: '', albumId: '', activityId: '', eventId: '' });
+  data.albums[0].title = '🌊'.repeat(40);
+  validate(data);
+  const invalid = [
+    (d) => delete d.mbti,
+    (d) => delete d.albums,
+    (d) => delete d.photos,
+    (d) => delete d.coverId,
+    (d) => (d.coverId = photoId(8)),
+    (d) => (d.logs[0].author = 'other'),
+    (d) => delete d.logs[0].eventId,
+    (d) => (d.photos[0].date = '2026-02-29'),
+    (d) => (d.photos[0].author = ''),
+    (d) => (d.photos[0].bytes = 'payload'),
+    (d) => (d.albums[0].title = ' '),
+    (d) => (d.albums[0].title = '🌊'.repeat(41)),
+    (d) => d.albums.push(copy(d.albums[0])),
+    (d) => d.photos.push(copy(d.photos[0])),
+    (d) => (d.coverId = d.photos[0].id = photoId(1).toUpperCase()),
+    (d) => (d.coverId = d.photos[0].id = '../photo'),
+  ];
+  for (const kind of ['logs', 'photos'])
+    for (const field of ['activityId', 'eventId', 'albumId'])
+      invalid.push((d) => (d[kind][0][field] = 'missing'));
+  for (const change of invalid) {
+    const bad = memories();
+    change(bad);
+    assert.throws(() => validate(bad));
+    assert.throws(() => toMemories(bad));
+  }
+});
+
+test('删除标签保留记录和封面，删除封面照片才清空封面', () => {
+  const data = memories();
+  removeRecord(data, 'activities', 'a');
+  removeRecord(data, 'events', 'e');
+  removeRecord(data, 'albums', 'x');
+  for (const item of [data.photos[0], data.logs[0]])
+    assert.deepEqual([item.activityId, item.eventId, item.albumId], ['', '', '']);
+  assert.equal(validate(data).coverId, photoId(1));
+  removeRecord(data, 'photos', photoId(1));
+  assert.equal(validate(data).coverId, '');
+  assert.equal(data.logs[0].diary, doc().logs[0].diary);
+  const legacy = doc();
+  removeRecord(legacy, 'activities', 'a');
+  assert.equal(validate(legacy).logs[0].activityId, '');
+});
+
+test('并发删除标签与新增及修改回忆，自动保留双方日记和照片，去除失效关联', () => {
+  const base = memories(),
+    local = memories(),
+    remote = memories();
+  removeRecord(local, 'albums', 'x');
+  removeRecord(local, 'events', 'e');
+  removeRecord(local, 'activities', 'a');
+  remote.logs[0].diary = '新的文字';
+  remote.photos[0].date = '2026-12-01';
+  remote.logs.push({ ...remote.logs[0], id: 'other' });
+  remote.photos.push({ ...remote.photos[0], id: photoId(2) });
+  remote.coverId = photoId(2);
+  const snapshots = copy([base, local, remote]);
+  for (const [left, right] of [
+    [local, remote],
+    [remote, local],
+  ]) {
+    const { merged, unresolved } = merge(base, left, right);
+    assert.equal(unresolved, 0);
+    assert.equal(merged.logs.length, 2);
+    assert.equal(merged.photos.length, 2);
+    assert.equal(merged.logs[0].diary, '新的文字');
+    assert.equal(merged.photos[0].date, '2026-12-01');
+    assert.equal(merged.coverId, photoId(2));
+    for (const row of [...merged.logs, ...merged.photos])
+      assert.deepEqual([row.albumId, row.eventId, row.activityId], ['', '', '']);
+  }
+  assert.deepEqual([base, local, remote], snapshots);
+});
+
+test('日记可迁移活动，另一端删除原活动或修改正文均不丢失迁移', () => {
+  const base = memories(),
+    local = memories(),
+    remote = memories();
+  local.activities.push({ ...local.activities[0], id: 'b', title: '滑雪' });
+  local.logs[0].activityId = 'b';
+  remote.logs[0].diary = '大雪纷飞';
+  removeRecord(remote, 'activities', 'a');
+  const { merged, unresolved } = merge(base, local, remote);
+  assert.equal(unresolved, 0);
+  assert.deepEqual(merged.logs, [{ ...local.logs[0], diary: '大雪纷飞' }]);
+  assert.equal(merged.photos[0].activityId, '');
+});
+
+test('并发选择不同封面或转移日记到不同活动，显示可辨认的标题并可分别选择', () => {
+  const base = memories(),
+    local = memories(),
+    remote = memories();
+  for (const [d, id, title, n] of [
+    [local, 'b', '爬山', 2],
+    [remote, 'c', '游泳', 3],
+  ]) {
+    d.activities.push({ ...d.activities[0], id, title });
+    d.logs[0].activityId = id;
+    d.photos.push({ ...d.photos[0], id: photoId(n), date: '2026-10-0' + n });
+    d.coverId = photoId(n);
+  }
+  const result = merge(base, local, remote);
+  assert.equal(result.unresolved, 2);
+  const link = result.changes.find((item) => item.field === '关联活动');
+  const cover = result.changes.find((item) => item.field === '封面照片');
+  assert.deepEqual([link.base, link.local, link.remote], ['猫咖', '爬山', '游泳']);
+  assert.match(cover.local, /2026-10-02/);
+  assert.match(cover.remote, /2026-10-03/);
+  const reviewed = merge(base, local, remote, { [link.id]: 'remote', [cover.id]: 'local' });
+  assert.equal(reviewed.unresolved, 0);
+  assert.equal(reviewed.merged.coverId, photoId(2));
+  assert.equal(reviewed.merged.photos.length, 3);
+  assert.equal(reviewed.merged.logs[0].activityId, 'c');
+});
+
+test('删除与编辑照片或子相册冲突，选择保留时还原其封面和标签', () => {
+  const base = memories(),
+    local = memories(),
+    remote = memories();
+  removeRecord(local, 'albums', 'x');
+  removeRecord(local, 'photos', photoId(1));
+  remote.photos[0].date = '2026-03-01';
+  remote.albums[0].title = '春游';
+  const { changes, unresolved } = merge(base, local, remote);
+  assert.equal(unresolved, 2);
+  for (const side of ['local', 'remote']) {
+    const choices = Object.fromEntries(
+      changes.filter((c) => c.source === 'conflict').map((c) => [c.id, side]),
+    );
+    const result = merge(base, local, remote, choices);
+    assert.equal(result.unresolved, 0);
+    assert.deepEqual(result.merged, side === 'local' ? local : remote);
+  }
+});
 test('拒绝残缺或不兼容的数据，禁止令牌、非法时间、重复标识、孤立日志', () => {
   assert.deepEqual(validate(doc()), doc());
   assert.deepEqual(validate(blank()), blank());

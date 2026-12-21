@@ -109,7 +109,8 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
   const store = { read: (name) => saved.get(name), write: (name, v) => saved.set(name, v) };
   const client = cloudClient(store);
   const initial = { revision: 0, data: { version: 1 } };
-  let status = 200;
+  let status = 200,
+    reply = initial;
   const server = https.createServer(
     { pfx: fs.readFileSync(path.join(dir, 'fixture.p12')), passphrase: 'fixture' },
     async (req, res) => {
@@ -118,7 +119,7 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
       const body = Buffer.concat(chunks);
       calls.push({ headers: req.headers, url: req.url, body, method: req.method });
       res.writeHead(status, status === 302 ? { Location: '/wrong' } : { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(status === 200 ? initial : { message: 'PRIVATE_ERROR' }));
+      res.end(JSON.stringify(status === 200 ? reply : { message: 'PRIVATE_ERROR' }));
     },
   );
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
@@ -131,13 +132,16 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
   assert.equal(saved.size, 0);
   assert.deepEqual(await client('cloudConnect', { url: url + '/', code }), { url, ...initial });
   assert.deepEqual(await cloudClient(store)('cloudInfo'), { url });
-  await assert.rejects(client('cloudWrite', { revision: 0, data: { note: '冰'.repeat(1400000) } }), /4 MiB/);
+  await assert.rejects(
+    client('cloudWrite', { revision: 0, actor: 'male', data: { note: '冰'.repeat(1400000) } }),
+    /4 MiB/,
+  );
   assert.equal(calls[0].headers.authorization, 'Bearer ' + token);
-  assert.equal(calls[0].url, '/jcp/v1/data?features=mbti');
+  assert.equal(calls[0].url, '/jcp/v1/data?features=memories');
   status = 304;
   assert.equal(await client('cloudRead', { revision: 0 }), null);
   assert.equal(calls[1].headers['if-none-match'], '"0"');
-  const body = { revision: 0, data: { name: '小猫 🐈' } };
+  const body = { revision: 0, data: { name: '小猫 🐈' }, actor: 'female' };
   status = 409;
   await assert.rejects(client('cloudWrite', body), /CONFLICT/);
   assert.equal(calls[2].method, 'PUT');
@@ -151,9 +155,70 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
   status = 302;
   await assert.rejects(client('cloudRead'), /响应异常/);
   assert.equal(calls.length, 5);
+  status = 426;
+  await assert.rejects(client('cloudRead'), /更新私人空间服务/);
+
+  const id = '1ef58938-de4c-4473-9cd5-690bbb37a267';
+  const image = '/9j/AAH/2Q==',
+    thumb = '/9j/AgP/2Q==';
+  const check = (method, query, expected) => {
+    const { headers, url, body, method: sent } = calls.at(-1);
+    assert.equal(method, sent);
+    assert.equal(url, '/jcp/v1/data?' + query);
+    assert.equal(headers.authorization, 'Bearer ' + token);
+    assert.equal(headers['if-none-match'], undefined);
+    if (expected) {
+      assert.deepEqual(JSON.parse(body), expected);
+      assert.equal(headers['content-length'], String(body.length));
+      assert.equal(headers['content-type'], 'application/json');
+    } else assert.equal(body.length, 0);
+  };
+  status = 200;
+  reply = { ok: true, secret: 'must be omitted' };
+  assert.deepEqual(await client('cloudMediaPut', { id, image, thumb, actor: 'male' }), { ok: true });
+  check('PUT', 'media=' + id, { image, thumb });
+  for (const action of ['identity', 'preferences', 'login', 'logout']) {
+    assert.deepEqual(await client('cloudTrack', { actor: 'female', action, extra: true }), { ok: true });
+    check('PUT', 'audit=0', { actor: 'female', action });
+  }
+  for (const small of [true, false]) {
+    reply = { image: small ? thumb : image };
+    assert.deepEqual(await client('cloudMediaGet', { id, thumb: small, revision: 99 }), reply);
+    check('GET', (small ? 'thumb=' : 'media=') + id);
+  }
+  for (const before of [0, 42]) {
+    reply = { items: [{ actor: 'male' }], more: before === 0 };
+    assert.deepEqual(await client('cloudAudit', { before }), reply);
+    check('GET', 'audit=' + before);
+  }
+  reply = { ok: 'true', image: 'data:image/jpeg;base64,' + image, items: [], more: 1 };
+  await assert.rejects(client('cloudTrack', { actor: 'male', action: 'login' }), /数据不完整/);
+  await assert.rejects(client('cloudMediaGet', { id, thumb: true }), /数据不完整/);
+  await assert.rejects(client('cloudAudit', { before: 0 }), /数据不完整/);
+  status = 404;
+  await assert.rejects(client('cloudMediaGet', { id, thumb: false }), /未找到/);
+  status = 403;
+  await assert.rejects(client('cloudMediaPut', { id, image, thumb }), /UNAUTHORIZED/);
+  const sent = calls.length;
+  await assert.rejects(client('cloudWrite', initial), /本机身份/);
+  await assert.rejects(client('cloudWrite', { ...initial, actor: 'both' }), /本机身份/);
+  await assert.rejects(client('cloudTrack', { actor: 'male', action: 'delete' }), /操作类型/);
+  await assert.rejects(client('cloudTrack', { actor: 'both', action: 'login' }), /本机身份/);
+  for (const before of [-1, 0.5, '0', 2 ** 53]) await assert.rejects(client('cloudAudit', { before }), /页码/);
+  for (const bad of [id.toUpperCase(), id + '&audit=0', '../media', null])
+    await assert.rejects(client('cloudMediaGet', { id: bad, thumb: false }), /编号/);
+  await assert.rejects(client('cloudMediaGet', { id, thumb: 'false' }), /参数/);
+  for (const bad of ['data:image/jpeg;base64,' + image, 'AA==', image + ' ', null])
+    await assert.rejects(client('cloudMediaPut', { id, image: bad, thumb }), /JPEG/);
+  await assert.rejects(
+    client('cloudMediaPut', { id, image: '/9j/' + 'A'.repeat(4 * 1024 * 1024), thumb }),
+    /4 MiB/,
+  );
+  assert.equal(calls.length, sent);
   await client('cloudForget');
   assert.equal(await client('cloudInfo'), null);
   await assert.rejects(client('cloudRead'), /UNAUTHORIZED/);
+  await assert.rejects(client('cloudMediaGet', { id, thumb: true }), /UNAUTHORIZED/);
 });
 
 test('Windows 更新查询不携带数据令牌，只返回正式版', async () => {
