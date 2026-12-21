@@ -1,0 +1,31 @@
+[Unit]
+Description=J Personal Couple API
+After=local-fs.target
+
+[Service]
+User=jcp
+Group=www-data
+WorkingDirectory=/opt/jcp
+RuntimeDirectory=jcp
+RuntimeDirectoryMode=0750
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=JCP_DATA_DIR=/var/lib/jcp
+UMask=0077
+ExecStart=/usr/bin/gunicorn --workers 2 --bind unix:/run/jcp/api.sock --umask 007 --timeout 25 --limit-request-fields 16 app:application
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/jcp /run/jcp
+RestrictAddressFamilies=AF_UNIX
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+CapabilityBoundingSet=
+MemoryMax=384M
+
+[Install]
+WantedBy=multi-user.target
