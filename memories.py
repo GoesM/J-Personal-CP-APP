@@ -28,11 +28,15 @@ class Problem(Exception):
         self.error = error
 
 
-def enabled(db):
+def schema(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, 1):
+    if version not in (0, 1, 2):
         raise Problem(503, "unsupported_schema")
-    return version == 1
+    return version
+
+
+def enabled(db):
+    return schema(db) >= 1
 
 
 def convert(data):
@@ -87,7 +91,13 @@ def create_tables(db):
 
 def cleanup(db):
     # Retained revisions always win, regardless of when the bytes were uploaded.
-    return db.execute("""
+    pending = 0
+    if schema(db) >= 2:
+        pending = db.execute("""
+            DELETE FROM originals
+            WHERE ready_id IS NULL AND staged_at < datetime('now', '-1 day')
+        """).rowcount
+    return pending + db.execute("""
         DELETE FROM media
         WHERE staged_at < datetime('now', '-1 day')
           AND NOT EXISTS (SELECT 1 FROM photo_refs WHERE media_id=media.id)
@@ -126,6 +136,9 @@ def upload(db, media_id, content):
     # the exact same pair only. Never replace bytes belonging to prior versions.
     prior = db.execute("SELECT image,thumb FROM media WHERE id=?", (media_id,)).fetchone()
     if prior is None:
+        if schema(db) >= 2 and db.execute(
+                "SELECT 1 FROM originals WHERE media_id=?", (media_id,)).fetchone():
+            raise Problem(409, "media_conflict")
         if db.execute("SELECT 1 FROM authors WHERE kind='photos' AND item_id=?", (media_id,)).fetchone():
             raise Problem(409, "media_conflict")
         db.execute("INSERT INTO media(id,image,thumb) VALUES(?,?,?)", (media_id, *content))

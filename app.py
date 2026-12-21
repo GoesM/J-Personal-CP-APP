@@ -12,6 +12,7 @@ from http import HTTPStatus
 from pathlib import Path
 
 import memories
+import originals
 from memories import Problem
 
 
@@ -224,6 +225,12 @@ def route(query, method):
     if query in ("", "features=mbti", "features=memories"):
         return "data", query.partition("=")[2]
     name, _, value = query.partition("=")
+    if name == "original":
+        media_id, _, index = value.partition("&index=")
+        if (memories.UUID.fullmatch(media_id) and re.fullmatch(r"0|[1-9][0-9]?", index)
+                and int(index) * originals.CHUNK < originals.MAX_FILE):
+            return name, (media_id, int(index))
+        raise Problem(400, "invalid_query")
     if name in ("media", "thumb") and memories.UUID.fullmatch(value):
         if name == "thumb" and method == "PUT":
             raise Problem(405, "method_not_allowed")
@@ -235,7 +242,10 @@ def route(query, method):
 
 
 def check_version(db, name, value, method):
-    if name != "data" or value == "memories":
+    if name == "original":
+        if memories.schema(db) < 2:
+            raise Problem(426, "migration_required")
+    elif name != "data" or value == "memories":
         if not memories.enabled(db):
             raise Problem(426, "migration_required")
     elif method == "PUT" and memories.enabled(db):
@@ -270,6 +280,10 @@ def dispatch(env):
             obj = read_json(env)
             if name == "data":
                 expected, data, document, actor = read_update(obj, value)
+            elif name == "original":
+                part = originals.parse(*value, obj)
+                del obj
+                prepared = originals.prepare(db, part)
             elif name == "media":
                 content = memories.parse_media(obj)
             db.execute("BEGIN IMMEDIATE")
@@ -279,9 +293,16 @@ def dispatch(env):
         if name == "audit":
             result = memories.page(db, value) if method == "GET" else memories.personal_event(db, obj)
             return 200, result, []
+        if name == "original":
+            if method == "GET":
+                return 200, originals.download(db, *value), []
+            return 200, originals.upload(db, part, prepared), []
         if name in ("media", "thumb"):
             if method == "GET":
-                return 200, memories.download(db, value, name == "thumb"), []
+                result = memories.download(db, value, name == "thumb")
+                if name == "media" and memories.schema(db) >= 2:
+                    result.update(originals.describe(db, value))
+                return 200, result, []
             return 200, memories.upload(db, value, content), []
         revision = db.execute("SELECT MAX(revision) FROM snapshots").fetchone()[0]
         if revision is None:
