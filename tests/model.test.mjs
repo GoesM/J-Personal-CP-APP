@@ -52,6 +52,21 @@ test('同一活动可有多个独立计划，完成后仅按日记日期展示�
   assert.deepEqual(schedule(data, prefs, today).days, []);
 });
 
+test('半星与整星按兴趣值降序排列，次数仍按活动分别统计', () => {
+  const { data } = fresh();
+  data.activities = [4, 0.5, 4.5, 5].map((score) => ({ id: String(score), title: String(score), score }));
+  data.logs = [{ id: 'l', activityId: '4.5' }];
+  assert.deepEqual(
+    sortedActivities(data).map(({ score, count }) => [score, count]),
+    [
+      [5, 0],
+      [4.5, 1],
+      [4, 0],
+      [0.5, 0],
+    ],
+  );
+});
+
 test('同兴趣活动的排序与日期无关，旧计划仍可在日历和提醒中读取', () => {
   const { data, prefs } = fresh();
   data.activities = [

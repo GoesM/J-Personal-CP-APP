@@ -39,6 +39,10 @@ import {
   ImagePlus,
   Images,
   History,
+  Star,
+  LayoutGrid,
+  List,
+  ListFilter,
   CakeSlice,
 } from 'lucide';
 import {
@@ -95,6 +99,10 @@ const icons = {
   ImagePlus,
   Images,
   History,
+  Star,
+  LayoutGrid,
+  List,
+  ListFilter,
   CakeSlice,
 };
 const cache = {};
@@ -255,7 +263,7 @@ function home(state, u) {
  }
  </section>
  <section class="card">${section('约会灵感', acts.length ? btn('draw', '随机选', 'Dices', 'link') : btn('go', '全部', 'ChevronRight', 'link reverse', 'activities'))}
- ${acts.length ? row('detail', acts[0].id, 'Heart', 'blue', acts[0].title, `兴趣 ${acts[0].score} 分 · 一起做过 ${acts[0].count} 次`) : `<p>你们想一起做什么？</p>${ideas()}`}</section>
+ ${acts.length ? row('detail', acts[0].id, 'Heart', 'blue', acts[0].title, `兴趣 ${acts[0].score} 星 · 一起做过 ${acts[0].count} 次`) : `<p>你们想一起做什么？</p>${ideas()}`}</section>
  </div></div>`
   );
 }
@@ -374,8 +382,6 @@ export const ideas = (limit = 3) =>
     .slice(0, limit)
     .map(([ic, label]) => btn('idea', label, ic, 'chip', label))
     .join('')}</div>`;
-export const hearts = (n) =>
-  `<span class="hearts" aria-label="兴趣 ${n} 分">${Array.from({ length: 5 }, (_, i) => `<i class="${i < n ? 'lit' : ''}">${icon('Heart', 16)}</i>`).join('')}</span>`;
 export function logList(data, activityId = '') {
   let group = null;
   return data.logs
@@ -473,7 +479,7 @@ export function page(state, u, canImport) {
     .join(
       '',
     )}</nav><div class="side-end">${btn('sync', online ? '私人空间' : '连接中断', online ? 'CircleCheck' : 'Cloud', 'plain')}<small>J人情侣APP · ${APP_VERSION}</small></div></aside>
- <main><header><div><h1>${names[current]}</h1><time>${showDate(today, true)} · 星期${weekdays[weekday(today)]}</time></div>
+ <main><header><div><h1>${names[current]}</h1><time><span class="year-prefix">${year(today)}年</span>${showDate(today)} · 星期${weekdays[weekday(today)]}</time></div>
  <div>${ib('sync', '私人空间', online ? 'CircleCheck' : 'Cloud')}${ib('reminder-list', '今日提醒', 'Bell')}${action ? btn(action, current === 'activities' ? (u.tab ? '计划一次' : '新建类型') : '添加', 'Plus', 'primary') : ''}</div></header>
  ${!online ? btn('sync', '网络中断，当前显示上次读取的内容 · 重新连接', 'RefreshCw', 'cloud-banner') : canImport ? btn('sync', '发现本机旧版记录 · 查看导入选项', 'Cloud', 'cloud-banner') : ''}${main[current](state, u)}</main>`;
 }

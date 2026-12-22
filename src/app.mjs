@@ -43,14 +43,16 @@ import {
   sortedActivities,
   schedule,
 } from './model.mjs';
-import { loading, welcome, page, esc, icon, act, btn, ib, row, hearts, logList, presetBar } from './view.mjs';
+import { ratingEditor, rate, stars, bindRating } from './rating.mjs';
+import { outingArt } from './outing-art.mjs';
+import { loading, welcome, page, esc, icon, act, btn, ib, row, logList, presetBar } from './view.mjs';
 
 const root = document.querySelector('#root'),
   dialog = document.querySelector('#sheet'),
   notice = document.querySelector('#notice');
 const applyIcon = createIconUpdater(call, (text) => setTimeout(() => toast(text), 500));
 const today = localDay(),
-  ui = { book: newBook(), section: 'home', tab: 0, filter: 0, today, selected: today };
+  ui = { activityView: 'cards', book: newBook(), section: 'home', tab: 0, filter: 0, today, selected: today };
 let state,
   local,
   hasLegacy = false,
@@ -423,7 +425,7 @@ function edit(kind, id = '', seed = {}) {
     case 'activities':
       body =
         titleField('活动类型', v.title, '例如，去一家有橘猫的猫咖') +
-        `<div class="field">共同兴趣值<div class="ratings">${[1, 2, 3, 4, 5].map((n) => `<button ${act('rate', n)} aria-label="${n} 分" class="${n <= (v.score || 3) ? 'lit' : ''}">${icon('Heart', 26)}</button>`).join('')}<b>${v.score || 3} 分</b></div><input type="hidden" name="score" value="${v.score || 3}"></div>` +
+        ratingEditor(v.score || 3) +
         companions(v.companions) +
         textarea('备注 · 选填', 'notes', v.notes, '地址、预算或想做的事…');
       break;
@@ -581,6 +583,13 @@ async function persist(form) {
       )
         throw Error('这段日期已有经期记录，请编辑原记录。');
       break;
+    case 'interest': {
+      const item = data.activities.find((a) => a.id === id);
+      if (!item) throw Error('活动类型已删除，请刷新清单。');
+      if (item.score === num('score')) return close();
+      item.score = num('score');
+      break;
+    }
     case 'activities':
       Object.assign(r, {
         title: val('title'),
@@ -676,8 +685,8 @@ function detail(id, draw = false) {
   const queue = pendingFor(state.data, id);
   modal(
     draw ? '这次就去…' : '活动类型',
-    `<div class="section"><h2>${esc(a.title)}</h2>${ib('activities', '编辑活动类型', 'Pencil', id)}</div>
-   ${hearts(a.score)}<p>${esc(a.companions || '只有我们俩')}</p>${a.notes ? '<div class="diary">' + esc(a.notes) + '</div>' : ''}
+    `<div class="outing-head outing-detail">${outingArt(a.title)}<div class="outing-title"><h2>${esc(a.title)}</h2>${stars(a.score)}</div>${ib('activities', '编辑活动类型', 'Pencil', id)}</div>
+   <p>${icon('Users', 16)} ${esc(a.companions || '只有我们俩')}</p>${a.notes ? '<div class="diary">' + esc(a.notes) + '</div>' : ''}
    ${queue.length ? '<div><b>待实现 · ' + queue.length + '</b>' + queue.map((p) => row('plans', p.id, 'CalendarDays', 'blue', showDate(p.date, true), [p.companions || '只有我们俩', p.notes].filter(Boolean).join(' · '))).join('') + '</div>' : ''}
    <div class="section"><b>一起做过 ${a.count} 次</b>${draw ? btn('draw', '换一个', 'Dices', 'link', id) : ''}</div>
    <div>${logList(state.data, id)}</div>`,
@@ -985,6 +994,12 @@ async function action(a, id, button) {
     case 'mt-clear':
     case 'mt-reset':
       return changePicker(button.form, a, id);
+    case 'activity-view':
+      if (!['compact', 'cards'].includes(id) || ui.activityView === id) return;
+      ui.activityView = id;
+      render();
+      root.querySelector('[data-action=activity-view][aria-pressed=true]')?.focus({ preventScroll: true });
+      return writeLocal({ activityView: id });
     case 'activity-tab':
       return go('activities', Number(id));
     case 'plan-once':
@@ -1048,15 +1063,26 @@ async function action(a, id, button) {
     case 'detail':
       return detail(id);
     case 'draw': {
-      const choices = state.data.activities.filter((item) => item.id !== id);
+      const choices = sortedActivities(state.data).filter(
+        (item) => item.id !== id && (!ui.filter || !item.count),
+      );
       if (!choices.length) return id ? toast('只有这一个候选活动') : edit('activities');
       return detail(choices[Math.floor(Math.random() * choices.length)].id, true);
     }
+    case 'rate-activity': {
+      const item = find('activities', id);
+      modal(
+        '修改共同兴趣值',
+        `<div class="outing-head outing-detail">${outingArt(item.title)}<h2>${esc(item.title)}</h2></div>` +
+          ratingEditor(item.score),
+        btn('close', '取消') + submit('保存评分'),
+        'interest',
+      );
+      dialog.querySelector('form').dataset.id = id;
+      return;
+    }
     case 'rate':
-      dialog.querySelector('[name=score]').value = id;
-      dialog.querySelector('.ratings b').textContent = id + ' 分';
-      dialog.querySelectorAll('.ratings button').forEach((e, i) => e.classList.toggle('lit', i < Number(id)));
-      break;
+      return rate(button);
     case 'remove':
       return remove(button.form.dataset.form, id);
     case 'confirm-remove': {
@@ -1094,6 +1120,7 @@ document.addEventListener('click', (event) => {
   if (!target || busy) return;
   action(target.dataset.action, target.dataset.id, target).catch(message);
 });
+bindRating(dialog);
 dialog.addEventListener('cancel', (event) => {
   if (busy && !dialog.classList.contains('cloud-review')) event.preventDefault();
 });
@@ -1183,6 +1210,7 @@ window.cpBack = () => {
 };
 async function start() {
   local = (await call('load')) || {};
+  ui.activityView = local.activityView === 'compact' ? 'compact' : 'cards';
   state = fresh();
   state.actor = ['male', 'female'].includes(local.actor) ? local.actor : '';
   state.prefs = { ...state.prefs, ...local.prefs };

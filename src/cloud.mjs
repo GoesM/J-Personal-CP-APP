@@ -18,6 +18,9 @@ async function writeDocument(call, pending) {
   if (saved.revision <= pending.revision) throw Error('服务器未确认新的数据版本。');
   if (pending.data.plans) {
     if (!saved.data.plans) throw Error('服务器未返回计划数据，请核对服务器版本后重新加载。');
+    const scores = new Map(saved.data.activities.map((activity) => [activity.id, activity.score]));
+    if (pending.data.activities.some((activity) => scores.get(activity.id) !== activity.score))
+      throw Error('服务器返回的兴趣值与提交的评分不一致，请核对私人空间服务版本并刷新。');
     const confirmed = new Map(saved.data.plans.map((plan) => [plan.id, plan]));
     if (
       pending.data.plans.length !== confirmed.size ||

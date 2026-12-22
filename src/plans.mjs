@@ -1,5 +1,7 @@
 import { sortedActivities, showDate, day, month, year, personName } from './model.mjs';
-import { icon, ib, btn, esc, act, hearts, ideas, row } from './view.mjs';
+import { icon, ib, btn, esc, act, ideas, row } from './view.mjs';
+import { stars } from './rating.mjs';
+import { outingArt } from './outing-art.mjs';
 
 export const byDate = (a, b) => a.date.localeCompare(b.date);
 export const pendingFor = (data, id) =>
@@ -14,15 +16,71 @@ export function activityButtons(id) {
   );
 }
 
-function activityCard(a, count) {
-  return `<section class="card activity" style="--strength:${Math.round(92 - 43 * (1 - Math.exp(-a.count / 4)))}%">
-  <div class="section"><div class="interest">${hearts(a.score)}</div>${ib('activities', '编辑活动类型', 'Pencil', a.id)}</div>
-  <button class="activity-main" ${act('detail', a.id)}><h2>${esc(a.title)}${icon('ChevronRight', 17)}</h2>
-    <small>${icon('Users', 16)} ${esc(a.companions || '两个人')}</small>
-    <span class="activity-stats"><span class="times">一起做过 ${a.count} 次</span>${count ? `<span>${count} 个待实现</span>` : ''}</span>
-  </button>
-  <footer>${activityButtons(a.id)}</footer></section>`;
+function counter(count) {
+  const tint = Math.round(96 - 24 * (1 - Math.exp(-count / 5)));
+  return `<span class="outing-count" style="--tint:${tint}%">一起 ${count} 次</span>`;
 }
+
+function compactRow(a) {
+  return `<div class="compact-row">
+    <button class="activity-main" ${act('detail', a.id)}>${outingArt(a.title)}<b>${esc(a.title)}</b>${counter(a.count)}</button>
+    ${ib('add-log', '记一次', 'NotebookPen', a.id)}${ib('plan-once', '计划一次', 'CalendarPlus', a.id)}
+  </div>`;
+}
+
+// Plans and diaries carry dates independently of the activity type. Prefer the
+// next scheduled outing to overdue plans and keep the latest dated memory.
+function cardContext(pending, finished, today) {
+  const context = new Map();
+  function entry(id) {
+    if (!context.has(id)) context.set(id, { pendingCount: 0 });
+    return context.get(id);
+  }
+  for (const p of pending) {
+    const item = entry(p.activityId);
+    item.pendingCount++;
+    if (!item.plan || item.plan.date < today) item.plan = p;
+  }
+  for (const { log } of finished) entry(log.activityId).last ??= log;
+  return context;
+}
+function activityCard(a, today, { plan, last, pendingCount } = {}) {
+  const note = a.notes || plan?.notes || last?.diary;
+  const withCompany = a.companions || '我们俩';
+  const date = plan?.date || last?.date || '';
+  const label = plan ? (date < today ? '到期' : '下次') : '上次';
+  const when = date === today ? (plan ? '今天有约' : '今天已记录') : `${label} ${dateLabel(date, today)}`;
+  const schedule = date
+    ? `<span class="outing-when ${plan ? 'scheduled' : ''}">${icon(plan ? 'CalendarDays' : 'History', 15)}${esc(when)}${pendingCount > 1 ? ` · 另 ${pendingCount - 1} 次` : ''}</span>`
+    : '';
+  return `<article class="activity">
+    <div class="outing-head">
+      ${outingArt(a.title)}
+      <div class="outing-title">
+        <button class="activity-main" ${act('detail', a.id)} title="${esc(a.title)}">${esc(a.title)}</button>
+        <button class="quick-score" ${act('rate-activity', a.id)} aria-label="修改${esc(a.title)}的共同兴趣值，当前 ${a.score} 星" title="修改共同兴趣值">${stars(a.score)}</button>
+      </div>
+      ${counter(a.count)}
+      ${ib('activities', '编辑活动类型', 'Pencil', a.id)}
+    </div>
+    <div class="outing-meta"><span>${icon('Users', 15)}<span>${esc(withCompany)}</span></span>${schedule}</div>
+    ${note ? `<p class="outing-note">${esc(note.slice(0, 140))}</p>` : ''}
+    <footer>${activityButtons(a.id)}</footer>
+  </article>`;
+}
+
+function viewSwitch(view) {
+  return `<div class="view-switch" role="group" aria-label="活动视图">${[
+    ['cards', '卡片', 'LayoutGrid'],
+    ['compact', '紧凑', 'List'],
+  ]
+    .map(
+      ([id, label, symbol]) =>
+        `<button ${act('activity-view', id)} aria-pressed="${view === id}" aria-label="${label}" title="${label}视图">${icon(symbol, 16)}<span>${label}</span></button>`,
+    )
+    .join('')}</div>`;
+}
+
 // A completed outing is a diary with an activity, whether or not a plan preceded it.
 export function completedOutings(data) {
   const linked = new Map(data.plans.filter((p) => p.logId).map((p) => [p.logId, p]));
@@ -55,9 +113,7 @@ function outingRow(data, { plan, log }, today) {
 export function activities(state, ui) {
   const data = state.data,
     all = sortedActivities(data);
-  const counts = new Map();
   const pending = data.plans.filter((p) => !p.logId).sort(byDate);
-  for (const p of pending) counts.set(p.activityId, (counts.get(p.activityId) || 0) + 1);
   const finished = completedOutings(data);
   const tabs = ['活动类型', '待实现', '已实现']
     .map(
@@ -82,10 +138,24 @@ export function activities(state, ui) {
       `<section class="card"><div class="empty">${icon('Heart', 34)}<h2>你们想一起做什么？</h2><p>先添加活动类型，再为每次约会定日期。</p>${btn('activities', '添加活动类型', 'Plus', 'soft')}</div>${ideas(6)}</section>`
     );
   const list = ui.filter ? all.filter((a) => !a.count) : all;
+  const compact = ui.activityView === 'compact';
+  const context = !compact && cardContext(pending, finished, ui.today);
+  const tools = `<div class="activity-tools">
+    <span class="order-caption">按兴趣值从高到低</span>
+    <button ${act('filter', ui.filter ? 0 : 1)} aria-pressed="${!!ui.filter}">${icon('ListFilter', 17)}${ui.filter ? '显示全部' : '只看没试过'}</button>
+    <button ${act('draw')} ${!list.length ? 'disabled' : ''}>${icon('Dices', 17)}随机选</button>
+    ${viewSwitch(compact ? 'compact' : 'cards')}
+  </div>`;
+  const toolbar = `<div class="outing-bar">${header}${tools}</div>`;
+  if (!list.length)
+    return (
+      toolbar +
+      `<section class="card empty"><h3>都已经尝试过了</h3>${btn('filter', '显示全部', null, 'soft', 0)}</section>`
+    );
+  if (compact) return toolbar + `<div class="compact-list">${list.map(compactRow).join('')}</div>`;
   return (
-    header +
-    `<div class="section activity-tools"><small>按共同兴趣排序</small><div>${btn('filter', ui.filter ? '显示全部' : '只看没试过', null, ui.filter ? 'soft' : 'link', ui.filter ? 0 : 1)}${btn('draw', '随机选', 'Dices', 'soft')}</div></div>
-    <div class="activity-grid">${list.map((a) => activityCard(a, counts.get(a.id))).join('') || '<section class="card"><h3>都已经尝试过了</h3><p>点「显示全部」再挑一次吧。</p></section>'}</div>`
+    toolbar +
+    `<div class="activity-grid">${list.map((a) => activityCard(a, ui.today, context.get(a.id))).join('')}</div>`
   );
 }
 

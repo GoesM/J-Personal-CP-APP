@@ -140,7 +140,7 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
     /4 MiB/,
   );
   assert.equal(calls[0].headers.authorization, 'Bearer ' + token);
-  assert.equal(calls[0].url, '/jcp/v1/data?features=plans');
+  assert.equal(calls[0].url, '/jcp/v1/data?features=stars');
   status = 304;
   assert.equal(await client('cloudRead', { revision: 0 }), null);
   assert.equal(calls[1].url, calls[0].url);
@@ -168,7 +168,7 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
   await assert.rejects(client('cloudRead'), /升级私人空间服务/);
   await assert.rejects(client('cloudWrite', body), /记录格式/);
   assert.equal(calls.length, 10);
-  assert.ok(calls.slice(5).every((call) => call.url.endsWith('/v1/data?features=plans')));
+  assert.ok(calls.slice(5).every((call) => call.url.endsWith('/v1/data?features=stars')));
 
   const id = '1ef58938-de4c-4473-9cd5-690bbb37a267';
   const image = '/9j/AAH/2Q==',
@@ -295,7 +295,7 @@ function mockTransfers(t) {
       calls.push({ url: endpoint.search, method: options.method, body: body && JSON.parse(body) });
       const reply = replies.shift();
       const result = Readable.from([Buffer.from(JSON.stringify(reply ?? {}))]);
-      result.statusCode = typeof reply === 'number' ? reply : 200;
+      result.statusCode = typeof reply === 'number' ? reply : reply?.error ? 400 : 200;
       receive(result);
     };
     return req;
@@ -304,6 +304,37 @@ function mockTransfers(t) {
   const save = (args = {}) => client('cloudOriginalSave', { id: testPhotoId, ...args });
   return { directory, calls, replies, client, put, save };
 }
+
+test('Windows 仅在旧服务拒绝新版接口时回退，半星不降级，服务升级后直接保留原评分', async (t) => {
+  const { calls, replies, client } = mockTransfers(t);
+  const oldServer = { error: 'invalid_query' };
+  const integer = { revision: 1, actor: 'female', data: { activities: [{ id: 'a', score: 4 }] } };
+  const half = { ...integer, data: { activities: [...integer.data.activities, { id: 'b', score: 4.5 }] } };
+  replies.push(oldServer, 304);
+  assert.equal(await client('cloudRead', { revision: 1 }), null);
+  assert.deepEqual(
+    calls.map((call) => call.url),
+    ['?features=stars', '?features=plans'],
+  );
+  const saved = { revision: 2, data: integer.data };
+  replies.push(oldServer, saved);
+  assert.deepEqual(await client('cloudWrite', integer), saved);
+  assert.deepEqual(calls.slice(2), [
+    { method: 'PUT', url: '?features=stars', body: integer },
+    { method: 'PUT', url: '?features=plans', body: integer },
+  ]);
+  replies.push(oldServer, { error: 'invalid_document' }, 409, { revision: 3, data: half.data });
+  await assert.rejects(client('cloudWrite', half), /半星.*升级私人空间服务/);
+  await assert.rejects(client('cloudWrite', integer), /记录格式/);
+  await assert.rejects(client('cloudWrite', integer), /CONFLICT/);
+  assert.deepEqual(await client('cloudWrite', half), { revision: 3, data: half.data });
+  assert.equal(calls.length, 8);
+  assert.ok(calls.slice(4).every((call) => call.url === '?features=stars'));
+  assert.equal(calls.at(-1).body.data.activities[1].score, 4.5);
+  replies.push(oldServer, oldServer);
+  await assert.rejects(client('cloudRead'), /升级私人空间服务/);
+  assert.equal(calls.length, 10);
+});
 
 test('Windows 按 2 MiB 上传和下载原始字节，保留扩展名，不覆盖同名文件，切换空间需等待', async (t) => {
   const { directory, calls, replies, client, put, save } = mockTransfers(t);

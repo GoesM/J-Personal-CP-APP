@@ -184,10 +184,25 @@ final class Cloud {
         }
     }
 
+    private static final class UnsupportedStars extends Exception {}
+
+    private static boolean wholeStars(JSONObject data) {
+        JSONArray activities = data.optJSONArray("activities");
+        if (activities == null) return false;
+        for (int i = 0; i < activities.length(); i++) {
+            JSONObject activity = activities.optJSONObject(i);
+            Object score = activity == null ? null : activity.opt("score");
+            if (!(score instanceof Number)) return false;
+            double stars = ((Number) score).doubleValue();
+            if (stars < 1 || stars > 5 || stars != (int) stars) return false;
+        }
+        return true;
+    }
+
     private JSONObject exchange(String method, JSONObject args) throws Exception {
         long rev = -1;
         byte[] body = null;
-        String query = "features=plans";
+        String query = "features=stars";
         switch (method) {
             case "cloudRead":
                 if (args.has("revision")) rev = number(args, "revision");
@@ -233,11 +248,30 @@ final class Cloud {
                 break;
             default: throw new IOException("未知操作。");
         }
-        JSONObject result = request(method, query, body, rev);
+        JSONObject result;
+        try {
+            result = request(method, query, body, rev);
+        } catch (UnsupportedStars oldServer) {
+            if (body != null && !wholeStars(args.getJSONObject("data")))
+                throw new IOException("当前私人空间暂不支持半星。请先升级私人空间服务，或选择整星后再保存。");
+            result = request(method, "features=plans", body, rev);
+        }
         try {
             return result == null ? null : response(method, args, result);
         } catch (JSONException e) {
             throw new IOException("云端数据不完整，请检查服务。");
+        }
+    }
+
+    private static JSONObject readJson(InputStream source, int limit) throws IOException, JSONException {
+        try (InputStream in = source) {
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[Math.min(limit, 16384)];
+            for (int n; (n = in.read(buffer)) >= 0;) {
+                if (out.size() + n > limit) throw new JSONException("size");
+                out.write(buffer, 0, n);
+            }
+            return new JSONObject(out.toString("UTF-8"));
         }
     }
 
@@ -265,16 +299,15 @@ final class Cloud {
                 http.setRequestProperty("If-None-Match", "\"" + rev + "\"");
             }
             status = http.getResponseCode();
-            if (status == 200) {
-                try (InputStream in = http.getInputStream()) {
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    byte[] buffer = new byte[16384];
-                    for (int n; (n = in.read(buffer)) >= 0;) {
-                        if (out.size() + n > MAX_READ) throw new JSONException("size");
-                        out.write(buffer, 0, n);
-                    }
-                    return new JSONObject(out.toString("UTF-8"));
-                }
+            if (status == 200) return readJson(http.getInputStream(), MAX_READ);
+            // The 1.4 server rejects unknown features before reading the document.
+            // No fallback for malformed responses, write validation errors or conflicts.
+            if (status == 400 && "features=stars".equals(query)) {
+                InputStream error = http.getErrorStream();
+                try {
+                    if (error != null && "invalid_query".equals(readJson(error, 1024).opt("error")))
+                        throw new UnsupportedStars();
+                } catch (IOException | JSONException ignored) { /* Keep the original status. */ }
             }
         } catch (SSLException | GeneralSecurityException e) {
             throw new IOException("服务器证书校验失败，请核对地址和设备授权码。");

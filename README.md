@@ -4,11 +4,13 @@
 
 [GitHub Releases](https://github.com/GoesM/J-Personal-CP-APP/releases) · [部署后端](server/README.md) · [更新记录](docs/CHANGELOG.md) · [安装与校验](release/README.md)
 
-**v1.4.1 · 约会记录与应用更新**　没有提前计划的约会也会出现在「已实现」。更新说明可以单独滚动，安装前会显示目标版本。Android 端可重新打开系统安装器。
+**v1.5.0 · 约会清单与半星评分**　点「卡片」看下次约会和最近的回忆，点「紧凑」快速浏览。每台设备分别记住视图，两人共享同一个兴趣值。
 
-## 升级到 v1.4.1
+## 升级到 v1.5.0
 
-从 v1.4.0 升级只需更新客户端。打开「设置 → 检查更新」，也可以在登录页检查更新。在 v1.3.0 和 v1.4.0 中下载时，安装包保存在应用内部。请在系统安装界面确认更新，完成后重新打开应用确认版本。如果没有弹出安装界面，可从 [GitHub Releases](https://github.com/GoesM/J-Personal-CP-APP/releases/latest) 下载新 APK 覆盖安装。
+使用 v1.4.x 服务时，请管理员先备份，再按[部署手册](server/README.md)更新后端。数据库仍为版本 3，无需再次迁移。旧服务只支持保存整星。新服务会为旧客户端向上取整展示，旧端未修改评分时保留精确值。建议两台设备都更新到 v1.5.0。
+
+打开「设置 → 检查更新」，也可以在登录页检查更新。在 v1.3.0 和 v1.4.0 中下载时，安装包保存在应用内部。请在系统安装界面确认更新，完成后重新打开应用确认版本。如果没有弹出安装界面，可从 [GitHub Releases](https://github.com/GoesM/J-Personal-CP-APP/releases/latest) 下载新 APK 覆盖安装。
 
 从 v1.4.1 开始，更新窗口分别标明当前版本和目标版本。Android 10 及以上会尝试在「下载」目录另存带版本号的安装包，文件名以界面显示为准。系统安装器始终使用经校验的私有副本。若取消安装，点「重新打开安装器」即可重试。Android 8～9 或保存副本失败时仍可通过应用安装。
 
@@ -42,7 +44,11 @@
 
 ## 从约会计划到日记
 
-在「约会清单 → 活动类型」中添加想做的事，例如「去猫咖」。活动类型不设日期，两人共用一个 1～5 分的兴趣值。清单按共同兴趣排序，活动颜色随记录次数加深。点「随机选」可以抽一个主意。
+在「约会清单 → 活动类型」中添加想做的事，例如「去猫咖」。活动类型不设日期，两人共用一个 0.5～5 星的兴趣值。按兴趣值从高到低排列，次数越多，次数标签的蓝色越深。点「只看没试过」后，「随机选」也只从没试过的活动中抽取。
+
+- **卡片视图** 显示同行人、次数、评分和一行备注。有待实现的计划时优先显示下次约会，否则显示最近一次记录的日期。点活动名可以看完整计划和日记。
+- **紧凑视图** 每行一项活动。点绿色笔记图标「记一次」，点蓝色日历图标「计划一次」。手机和电脑各自记住上次的视图。
+- **半星评分** 点卡片的星星即可单独改分，也能在新建、编辑活动时评分。点第五颗星的左半边得 4.5 星，右半边得 5 星。键盘聚焦星级后用方向键每次调半星。保存后两人看到相同的排序。
 
 - **安排多次约会。** 在活动卡片上点「计划一次」，也可以先在日历选一天再点「计划一次」。同一活动可安排多次，每次分别填写日期、同行人和备注。在「待实现」里可以单独修改或删除某次安排。
 - **完成其中一次。** 在「待实现」里找到对应的计划，点「记一次」并保存日记。该计划会移到「已实现」，不再提醒。删除这篇日记后，计划会回到「待实现」。
@@ -67,7 +73,7 @@
 
 Windows 需保留应用或托盘运行，退出后停止提醒。Android 需允许通知，系统节电设置可能影响送达时间。开启提醒前，首页铃铛也能查看当天安排。
 
-界面示例使用虚构记录。[原图上传](docs/preview/upload.png) · [下载原图](docs/preview/photo.png) · [选择合照](docs/preview/choose-cover.png) · [手机首页](docs/preview/mobile.png) · [电脑首页](docs/preview/home.png) · [日历](docs/preview/calendar.png) · [约会清单](docs/preview/activities.png) · [待实现计划](docs/preview/pending-plans.png) · [已实现](docs/preview/completed-plans.png) · [更新说明](docs/preview/update-current.png) · [记一次](docs/preview/link-plan.png) · [月相册](docs/preview/month-mobile.png) · [月内回忆](docs/preview/month.png) · [两人资料](docs/preview/profile.png)
+界面示例使用虚构记录。[原图上传](docs/preview/upload.png) · [下载原图](docs/preview/photo.png) · [选择合照](docs/preview/choose-cover.png) · [手机首页](docs/preview/mobile.png) · [电脑首页](docs/preview/home.png) · [日历](docs/preview/calendar.png) · [电脑卡片](docs/preview/activities.png) · [手机卡片](docs/preview/activity-cards-mobile.png) · [手机紧凑](docs/preview/activity-compact-mobile.png) · [电脑紧凑](docs/preview/activity-compact.png) · [半星评分](docs/preview/activity-rating-mobile.png) · [待实现计划](docs/preview/pending-plans.png) · [已实现](docs/preview/completed-plans.png) · [更新说明](docs/preview/update-current.png) · [记一次](docs/preview/link-plan.png) · [月相册](docs/preview/month-mobile.png) · [月内回忆](docs/preview/month.png) · [两人资料](docs/preview/profile.png)
 
 ## 选择情侣图标
 
@@ -132,6 +138,6 @@ npm run checksums
 
 ### 版本和本地发行物
 
-Android 的 `versionCode` 保留 2,000,000 的偏移量，v1.4.1 对应 `3004001`，可从 v1.4.0、v1.3.0 或 Demo 版 v0.0.1 同签名覆盖安装。
+Android 的 `versionCode` 保留 2,000,000 的偏移量，v1.5.0 对应 `3005000`，可从 v1.4.1、v1.4.0、v1.3.0 或 Demo 版 v0.0.1 同签名覆盖安装。
 
 Android 和 Windows 在本地各保留通过验证的最新一版和上一版，按实际发行顺序认定。每版保留一个 APK、一个 ZIP 和对应的 Windows 运行目录。双端安装包与桌面快捷方式验证通过后再按[维护约定](AGENTS.md)归档整理，保留签名、个人数据及远端历史。

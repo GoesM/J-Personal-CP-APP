@@ -7,7 +7,8 @@ const title = (v) => text(v) && Boolean(v.trim());
 const identifier = (v) => title(v) && v.length <= 128 && !/[\u0000-\u001f]/.test(v);
 const flag = (v) => typeof v === 'boolean';
 const integer = (v, min, max) => Number.isInteger(v) && min <= v && v <= max;
-const score = (v) => integer(v, 1, 5);
+const wholeStars = (v) => integer(v, 1, 5);
+const stars = (v) => typeof v === 'number' && integer(v * 2, 1, 10);
 function date(v) {
   if (!text(v) || !/^\d{4}-\d{2}-\d{2}$/.test(v) || v.startsWith('0000')) return false;
   const d = new Date(v + 'T00:00:00Z');
@@ -34,8 +35,8 @@ const shape = {
     lunar: flag,
     remind: flag,
   },
-  activities: { id: identifier, title, score, companions: text, plan: optionalDate, notes: text },
-  ideas: { id: identifier, title, score, companions: text, notes: text },
+  activities: { id: identifier, title, score: wholeStars, companions: text, plan: optionalDate, notes: text },
+  ideas: { id: identifier, title, score: stars, companions: text, notes: text },
   plans: { id: identifier, activityId: identifier, date, companions: text, notes: text, logId: tag },
   logs: { id: identifier, activityId: identifier, date, diary: text, companions: text },
   diaries: { id: identifier, ...memory, diary: text, companions: text },
@@ -249,7 +250,7 @@ function fieldValue([key], row, maps) {
     case 'remind':
       return row.remind ? '已开启' : '已关闭';
     case 'score':
-      return row.score + ' 分';
+      return row.score + ' 星';
     case 'companions':
       return row.companions || '只约两人';
     default:

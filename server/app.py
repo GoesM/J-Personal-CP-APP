@@ -21,6 +21,8 @@ MAX_BYTES = 4 * 1024 * 1024
 KEEP_REVISIONS = 30
 EMPTY = dict(version=1, profile={}, events=[], activities=[], logs=[], cycles=[])
 BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{43})")
+PLAN_FEATURES = ("plans", "stars")
+MEMORY_FEATURES = ("memories", *PLAN_FEATURES)
 
 
 def encode(value):
@@ -28,7 +30,7 @@ def encode(value):
 
 
 def converted_document(data, revision):
-    # A converted snapshot must fit back into a plans PUT, including its envelope.
+    # A converted snapshot must fit back into a full PUT, including its envelope.
     document = encode(data)
     envelope = len(encode(dict(revision=revision, actor="female", data=None))) - len("null")
     if len(document.encode("utf-8")) + envelope > MAX_BYTES:
@@ -100,6 +102,10 @@ def integer(low, high):
     return lambda value: type(value) is int and low <= value <= high
 
 
+def star_score(value):
+    return type(value) in (int, float) and 0.5 <= value <= 5 and value % 0.5 == 0
+
+
 def flag(value):
     return type(value) is bool
 
@@ -130,7 +136,7 @@ EXPANDED = {
 }
 WITH_PLANS = {
     **EXPANDED,
-    "activities": {k: v for k, v in EXPANDED["activities"].items() if k != "plan"},
+    "activities": dict(id=identifier, title=title, score=star_score, companions=text, notes=text),
     "plans": dict(id=identifier, activityId=identifier, date=date, companions=text, notes=text,
                   logId=lambda value: value == "" or identifier(value)),
 }
@@ -216,14 +222,16 @@ def read_json(env):
 
 
 def read_update(obj, feature):
-    expanded = feature in ("memories", "plans")
+    expanded = feature in MEMORY_FEATURES
     try:
         expected = {"revision", "data", "actor"} if expanded else {"revision", "data"}
         require(isinstance(obj, dict) and obj.keys() == expected)
         require(not expanded or obj["actor"] in memories.ROLES)
         require(type(obj["revision"]) is int and 0 <= obj["revision"] < 2**53)
         data = obj["data"]
-        validate(data, expanded=expanded, with_plans=feature == "plans")
+        validate(data, expanded=expanded, with_plans=feature in PLAN_FEATURES)
+        if feature == "plans":
+            require(all(type(row["score"]) is int for row in data["activities"]))
         require(feature or "mbti" not in data)
         document = encode(data)
         document.encode("utf-8")  # Reject unpaired surrogate escapes before SQLite.
@@ -242,8 +250,16 @@ def read_snapshot(db, revision):
     return json.loads(row[0])
 
 
-def save_memories(db, revision, data, document, actor):
+def save_memories(db, revision, data, document, actor, *, feature=None):
     previous = read_snapshot(db, revision)
+    # Only merge old client views. An administrative restore uses the exact
+    # historical snapshot, even when its integer score matches a rounded one.
+    if feature in ("memories", "plans") and "plans" in previous:
+        if feature == "memories":
+            data = plans.merge_legacy(previous, data)
+            validate(data, with_plans=True)
+        plans.preserve_scores(previous, data)
+        document = converted_document(data, revision + 1)
     memories.check_media(db, data)
     memories.record_authors(db, previous, data, actor)
     memories.audit_changes(db, previous, data, actor)
@@ -253,9 +269,9 @@ def save_memories(db, revision, data, document, actor):
 
 
 def route(query, method):
-    if query in ("", "features=mbti", "features=memories", "features=plans"):
-        return "data", query.partition("=")[2]
     name, _, value = query.partition("=")
+    if not query or (name == "features" and value in ("mbti", *MEMORY_FEATURES)):
+        return "data", value
     if name == "original":
         media_id, _, index = value.partition("&index=")
         if (memories.UUID.fullmatch(media_id) and re.fullmatch(r"0|[1-9][0-9]?", index)
@@ -273,7 +289,7 @@ def route(query, method):
 
 
 def check_version(db, name, value, method):
-    if name == "data" and value == "plans":
+    if name == "data" and value in PLAN_FEATURES:
         if memories.schema(db) < 3:
             raise Problem(426, "migration_required")
     elif name == "original":
@@ -356,17 +372,13 @@ def dispatch(env):
                 if "mbti" in current:
                     data["mbti"] = current["mbti"]
                     document = encode(data)
-            if value == "memories" and memories.schema(db) >= 3:
-                data = plans.merge_legacy(read_snapshot(db, revision), data)
-                validate(data, with_plans=True)
-                document = converted_document(data, revision + 1)
-            if value in ("memories", "plans"):
-                revision = save_memories(db, revision, data, document, actor)
+            if value in MEMORY_FEATURES:
+                revision = save_memories(db, revision, data, document, actor, feature=value)
             else:
                 revision = add_snapshot(db, revision, document)
-        if value != "plans" and "plans" in data:
-            data = plans.project(data)
-        if value not in ("memories", "plans") and memories.enabled(db):
+        if value != "stars" and "plans" in data:
+            data = plans.project(data, with_plans=value == "plans")
+        if value not in MEMORY_FEATURES and memories.enabled(db):
             memories.legacy(data)
         # v1.1.0 strictly validates the exact six data keys on both GET and PUT.
         if value:

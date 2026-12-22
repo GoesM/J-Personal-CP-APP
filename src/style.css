@@ -123,10 +123,6 @@ header > div,
 .day-actions,
 .tabs,
 .tabs button,
-.hearts,
-.hearts i,
-.activity small,
-.ratings,
 .mini-info {
   display: flex;
   align-items: center;
@@ -341,8 +337,7 @@ header .ib {
   font-weight: 600;
   overflow-wrap: anywhere;
 }
-.pair i,
-.hearts i {
+.pair i {
   display: inline-flex;
 }
 .pair i svg {
@@ -480,8 +475,7 @@ header .ib {
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.countdown,
-.times {
+.countdown {
   border-radius: 10px;
   background: #eef6ff;
   padding: 7px 10px;
@@ -655,55 +649,9 @@ header .ib {
 .helper {
   margin-bottom: 16px;
 }
-.activity-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 265px), 1fr));
-  gap: 16px;
-}
-.activity {
-  background: linear-gradient(165deg, hsl(210 100% var(--strength) / 0.2), white 67%);
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  gap: 12px;
-  border-top: 4px solid hsl(210 86% var(--strength));
-}
-.activity > button {
-  width: 100%;
-  text-align: left;
-}
-.activity h2 {
-  margin: 15px 0 10px;
-}
-.activity small {
-  overflow-wrap: anywhere;
-  margin-top: 6px;
-}
-.times {
-  background: hsl(210 91% calc(46% + var(--strength) * 0.55));
-  color: #143b68;
-  font-size: 14px;
-  padding: 7px 13px;
-}
-.hearts {
-  gap: 4px;
-}
-.hearts i,
-.ratings button {
-  color: #acc8df;
-}
-.lit svg {
-  color: #f37193;
-  fill: #f98fa9;
-}
 footer {
   padding-top: 14px;
   border-top: 1px solid #dfebf7;
-}
-.activity footer button {
-  font-size: 13px;
-  min-height: 36px;
-  padding: 8px 12px;
 }
 .memories {
   max-width: 900px;
@@ -869,16 +817,6 @@ body:has(dialog[open]) {
 .toggle input:checked:before {
   transform: translateX(18px);
 }
-.ratings {
-  gap: 4px;
-}
-.ratings button {
-  padding: 6px;
-}
-.ratings b {
-  margin-left: 6px;
-  color: #be4569;
-}
 .error:not(:empty) {
   color: #b33958;
   background: #fff0f4;
@@ -922,8 +860,7 @@ body:has(dialog[open]) {
   }
   .row:hover,
   .entry:hover,
-  .link:hover,
-  .activity button:hover {
+  .link:hover {
     color: #156ed7;
   }
   .primary:hover {
@@ -1254,9 +1191,6 @@ body:has(dialog[open]) {
   }
   .legend {
     gap: 7px;
-  }
-  .ratings button {
-    padding: 4px;
   }
   header time {
     font-size: 11px;

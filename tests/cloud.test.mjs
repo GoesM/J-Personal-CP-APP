@@ -112,6 +112,7 @@ test('在空计划空间导入旧记录，拆出原计划、沿用姓名并保�
   assert.deepEqual(result.data.profile, { ...legacy.profile, nickA: '', nickB: '' });
   assert.deepEqual(result.data.mbti, base.data.mbti);
   assert.equal(Object.hasOwn(result.data.activities[0], 'plan'), false);
+  assert.equal(result.data.activities[0].score, 4);
   assert.equal(legacy.activities[0].plan, '2027-05-03');
 });
 
@@ -136,6 +137,29 @@ function planPair() {
   };
   return { base: { revision: 1, data }, local: complete('ours'), remote: complete('theirs') };
 }
+
+test('半星保存时合并其他设备的日记，服务器确认整星时不能提示保存成功', async () => {
+  const { base, remote } = planPair();
+  const desired = structuredClone(base.data);
+  desired.activities[0].score = 4.5;
+  const saved = await saveDocument(
+    async (method, payload) => {
+      if (method === 'cloudRead') return { revision: 2, data: remote };
+      assert.equal(payload.data.activities[0].score, 4.5);
+      if (payload.revision === 1) throw Error('CONFLICT');
+      return { ...payload, revision: 3 };
+    },
+    base,
+    desired,
+    assert.fail,
+  );
+  assert.equal(saved.data.activities[0].score, 4.5);
+  assert.deepEqual(saved.data.logs, remote.logs);
+  await assert.rejects(
+    saveDocument(async () => ({ revision: 2, data: base.data }), base, desired, assert.fail),
+    /兴趣值/,
+  );
+});
 
 test('两端同时记一次时只读回最新版本，阻止重复写入，草稿及已完成日记保持原样', async () => {
   const { base, local, remote } = planPair();

@@ -689,6 +689,9 @@ module.exports = async (win, app) => {
     await click('cover-choose', cover);
     await fill({});
     await until("window.cp.invoke('load').then(s=>!!s.cover)");
+    await require('./activity-ui.cjs')({
+      win, js, click, fill, field, ids, until, visible, reload, shot, readCloud,
+    });
     await click('sync');
     await click('@forget');
     await click('@confirm-forget');

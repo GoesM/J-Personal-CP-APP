@@ -53,6 +53,35 @@ test('升级旧约会保留姓名原文和活动备注，有日期才拆出独�
   assert.deepEqual(before, old);
 });
 
+test('新版活动支持 0.5 到 5 星，拒绝越界、非半星步长与隐式转换', () => {
+  const data = planned();
+  for (let score = 0.5; score <= 5; score += 0.5) {
+    data.activities[0].score = score;
+    assert.equal(toPlans(validate(copy(data))).activities[0].score, score);
+  }
+  for (const score of [0, -0.5, 5.5, 1.25, 4.50001, '4.5', true, null, Infinity, NaN]) {
+    data.activities[0].score = score;
+    assert.throws(() => validate(data));
+  }
+});
+
+test('半星冲突展示双方原始兴趣值，保留选择的精度', () => {
+  const base = planned(),
+    local = copy(base),
+    remote = copy(base);
+  local.activities[0].score = 4.5;
+  remote.activities[0].score = 0.5;
+  const { unresolved, changes } = merge(base, local, remote);
+  assert.equal(unresolved, 1);
+  const [rating] = changes;
+  assert.equal(rating.field, '兴趣值');
+  assert.equal(rating.local, '4.5 星');
+  assert.equal(rating.remote, '0.5 星');
+  const result = merge(base, local, remote, { [rating.id]: 'local' });
+  assert.equal(result.unresolved, 0);
+  assert.equal(result.merged.activities[0].score, 4.5);
+});
+
 test('计划必须引用存在的活动，完成日记必须唯一且属于同一活动，拒绝旧版字段混入新版', () => {
   const data = planned();
   data.plans[0].logId = 'l';
@@ -414,7 +443,7 @@ test('自动合并不同字段、独立新增和相同修改，不修改输入',
   );
   assert.equal(merged.cycles[0].end, '2025-03-07');
   assert.equal(changes.length, 7);
-  assert.ok(changes.some((c) => c.field === '兴趣值' && c.local === '5 分' && c.source === 'local'));
+  assert.ok(changes.some((c) => c.field === '兴趣值' && c.local === '5 星' && c.source === 'local'));
   assert.ok(changes.some((c) => c.field === '备注' && c.remote === '看天气' && c.source === 'remote'));
   merged.logs[0].diary = '新日记';
   assert.deepEqual([base, local, remote], before);

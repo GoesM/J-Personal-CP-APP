@@ -28,6 +28,7 @@ import plans
 MBTI_QUERY = {"QUERY_STRING": "features=mbti"}
 NEW_QUERY = {"QUERY_STRING": "features=memories"}
 PLANS_QUERY = {"QUERY_STRING": "features=plans"}
+STARS_QUERY = {"QUERY_STRING": "features=stars"}
 PHOTO_ID = "0c884a12-1d3a-4220-8acd-6241a22ad9af"
 MEDIA_QUERY = {"QUERY_STRING": "media=" + PHOTO_ID}
 THUMB_QUERY = {"QUERY_STRING": "thumb=" + PHOTO_ID}
@@ -75,6 +76,11 @@ def update(secret, revision, data, actor="female"):
 def update_plans(secret, revision, data, actor="male"):
     value = {"revision": revision, "data": data, "actor": actor}
     return request(secret, "PUT", value=value, **PLANS_QUERY)
+
+
+def update_stars(secret, revision, data, actor="male"):
+    value = {"revision": revision, "data": data, "actor": actor}
+    return request(secret, "PUT", value=value, **STARS_QUERY)
 
 
 def planned():
@@ -756,6 +762,98 @@ class ApiTest(unittest.TestCase):
                                    ("编辑", "female"), ("新增", "male")])
         for private in ("计划私密备注", "仅供测试的同行", "下次再来", "阿蓝", "小蓝", "小白"):
             self.assertNotIn(private, str(rows))
+
+    def test_half_star_validation_and_legacy_views(self):
+        data = planned()
+        self.assertEqual(request(self.one, **STARS_QUERY)[0], 426)
+        self.assertEqual(update_stars(self.one, 0, data)[0], 426)
+        manage.migrate()
+        self.assertEqual(request(None, **STARS_QUERY)[0], 401)
+        self.assertEqual(put(self.one, 0, data, **STARS_QUERY)[0], 400)
+        self.assertEqual(update_stars(self.one, 0, data, "unknown")[0], 400)
+        for bad in (True, None, "4.5", 0, 0.25, 4.25, 4.75, 5.5, float("nan"), float("inf")):
+            with self.subTest(score=bad):
+                data["activities"][0]["score"] = bad
+                self.assertEqual(update_stars(self.one, 0, data)[:2], (400, {"error": "invalid_document"}))
+        data["activities"][0]["score"] = 4.5
+        self.assertEqual(update_plans(self.one, 0, data)[0], 400)
+        old = plans.project(data)
+        old["activities"][0]["score"] = 4.5
+        self.assertEqual(update(self.one, 0, old)[0], 400)
+        self.assertEqual(request(self.one, **AUDIT_QUERY)[1]["items"], [])
+
+        for n in range(1, 11):
+            data["activities"].append(dict(data["activities"][0], id=str(n), score=n / 2))
+        self.assertEqual(update_stars(self.one, 0, data)[:2], (200, {"revision": 1, "data": data}))
+        self.assertEqual(request(self.two, **STARS_QUERY)[1]["data"], data)
+        self.assertEqual(request(self.two, **STARS_QUERY, HTTP_IF_NONE_MATCH='"1"')[0], 304)
+        for query in (PLANS_QUERY, NEW_QUERY, MBTI_QUERY, {}):
+            view = request(self.two, **query)[1]["data"]
+            self.assertEqual("plans" in view, query == PLANS_QUERY)
+            scores = [row["score"] for row in view["activities"]]
+            self.assertEqual(scores, [5, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5])
+            self.assertTrue(all(type(score) is int for score in scores))
+
+    def test_legacy_writers_preserve_half_stars_by_id_and_can_change_scores(self):
+        manage.migrate()
+        data = planned()
+        data["activities"][0]["score"] = 4.5
+        data["activities"].append(dict(data["activities"][0], id="b", score=0.5))
+        self.assertEqual(update_stars(self.one, 0, data)[0], 200)
+        view = request(self.two, **PLANS_QUERY)[1]["data"]
+        view["activities"].reverse()
+        view["profile"]["nickA"] = "小月"
+        view["activities"].append(dict(view["activities"][0], id="c", score=2))
+        self.assertEqual(update_plans(self.two, 1, view, "female")[:2], (200, {"revision": 2, "data": view}))
+        current = request(self.one, **STARS_QUERY)[1]["data"]
+        self.assertEqual([row["score"] for row in current["activities"]], [0.5, 4.5, 2])
+        rows = request(self.one, **AUDIT_QUERY)[1]["items"]
+        self.assertFalse(any(row["kind"] == "活动" and row["action"] == "修改" for row in rows))
+
+        old = request(self.two, **NEW_QUERY)[1]["data"]
+        old["activities"][0]["score"] = 3
+        old["activities"][1]["plan"] = "2026-11-05"
+        self.assertEqual(update(self.two, 2, old)[:2], (200, {"revision": 3, "data": old}))
+        current = request(self.one, **STARS_QUERY)[1]["data"]
+        self.assertEqual([row["score"] for row in current["activities"]], [3, 4.5, 2])
+        self.assertEqual(current["plans"], [dict(data["plans"][0], date="2026-11-05")])
+        view = request(self.two, **PLANS_QUERY)[1]["data"]
+        view["activities"][1]["score"] = 4
+        self.assertEqual(update_plans(self.two, 3, view)[0], 200)
+        self.assertEqual(request(self.one, **STARS_QUERY)[1]["data"], view)
+
+    def test_score_conflicts_and_history_restore_exact_values(self):
+        manage.migrate()
+        data = planned()
+        self.assertEqual(update_plans(self.one, 0, data)[0], 200)
+        old = request(self.one, **NEW_QUERY)[1]["data"]
+        exact = copy.deepcopy(data)
+        exact["activities"][0]["score"] = 4.5
+        self.assertEqual(update_stars(self.two, 1, exact)[0], 200)
+        self.assertEqual(update_plans(self.one, 1, data)[0], 409)
+        self.assertEqual(update(self.one, 1, old)[0], 409)
+        self.assertEqual(update_stars(self.two, 1, data)[0], 409)
+        self.assertFalse(manage.migrate())
+        with app.database() as db:
+            self.assertEqual(memories.schema(db), 3)
+            self.assertEqual(app.read_snapshot(db, 2), exact)
+        self.assertEqual(manage.restore(1, 2), 3)
+        self.assertEqual(request(self.one, **STARS_QUERY)[1]["data"], data)
+        self.assertEqual(manage.restore(2, 3), 4)
+        self.assertEqual(request(self.one, **STARS_QUERY)[1]["data"], exact)
+        self.assertEqual(request(self.one, **PLANS_QUERY)[1]["data"], data)
+
+    def test_restored_half_stars_must_still_fit_the_request_limit(self):
+        manage.migrate()
+        data = planned()
+        data["activities"][0]["score"] = 4.5
+        self.assertEqual(update_stars(self.one, 0, data)[0], 200)
+        old = request(self.two, **PLANS_QUERY)[1]["data"]
+        old["activities"][0]["notes"] = "another edit"
+        size = len(app.encode(dict(revision=1, data=old, actor="female")).encode())
+        with patch.object(app, "MAX_BYTES", size):
+            self.assertEqual(update_plans(self.two, 1, old, "female")[0], 413)
+        self.assertEqual(request(self.one, **STARS_QUERY)[1], {"revision": 1, "data": data})
 
     def test_legacy_projection_and_safe_updates_preserve_hidden_plans(self):
         manage.migrate()
