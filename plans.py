@@ -2,6 +2,7 @@
 
 import uuid
 from collections import defaultdict
+from math import ceil
 
 from memories import Problem
 
@@ -25,8 +26,20 @@ def convert(data):
     }
 
 
-def project(data):
-    """Give old readers the display name and first unfulfilled date only."""
+def preserve_scores(current, incoming):
+    """Keep the exact score when an old writer echoes its rounded view."""
+    scores = {row["id"]: row["score"] for row in current["activities"]}
+    for row in incoming["activities"]:
+        score = scores.get(row["id"])
+        if score is not None and row["score"] == ceil(score):
+            row["score"] = score
+
+
+def project(data, *, with_plans=False):
+    """Legacy readers see whole stars, and only some can display plans."""
+    activities = [dict(row, score=ceil(row["score"])) for row in data["activities"]]
+    if with_plans:
+        return {**data, "activities": activities}
     earliest = {}
     for row in data["plans"]:
         key = row["activityId"]
@@ -36,8 +49,9 @@ def project(data):
     if profile:
         profile = dict(nameA=profile["nickA"] or profile["nameA"],
                        nameB=profile["nickB"] or profile["nameB"], since=profile["since"])
-    result = {**data, "profile": profile,
-              "activities": [dict(row, plan=earliest.get(row["id"], "")) for row in data["activities"]]}
+    for row in activities:
+        row["plan"] = earliest.get(row["id"], "")
+    result = {**data, "profile": profile, "activities": activities}
     del result["plans"]
     return result
 

@@ -35,6 +35,10 @@ runuser -u jcp -- python3 -B /opt/jcp/manage.py list
 
 在应用的「私人空间」中填写 `https://<公网地址>/jcp` 和完整设备码，登录后本机加密保存凭据。旧版记录可在云空间为空时确认导入一次。云端为准，断网时无法确认写入成功，重新连接后请刷新并核对记录。
 
+## 已有约会计划的空间启用半星
+
+先备份数据库并验证，再按「更新和排查」更新服务端。已启用约会计划的空间保持数据库结构版本 3，无需运行迁移。原有整数评分和历史快照均保留。写入半星后，旧服务程序无法正确处理这些快照，回退前请先备份最新数据。
+
 ## 已有空间升级到约会计划和爱称版
 
 适用于已有相册或原图功能的空间。尚未启用相册的早期空间请先阅读下一节。服务端通过 `PRAGMA user_version` 管理库结构版本，客户端文档仍用 `version: 1`。
@@ -71,7 +75,8 @@ runuser -u jcp -- python3 -B /opt/jcp/manage.py migrate
 
 | 查询参数 | 用途 |
 | --- | --- |
-| `?features=plans` | GET 返回 `{revision,data}`。PUT 发送 `{revision,data,actor}`，`actor` 为 `male` 或 `female`，成功返回新版本和完整数据。两端同时写入时先成功的一方生效，另一方需刷新核对。 |
+| `?features=stars` | GET 返回 `{revision,data}`。PUT 发送 `{revision,data,actor}`，`actor` 为 `male` 或 `female`，成功返回新版本和完整数据。活动兴趣值支持半星。 |
+| `?features=plans` | 与 `stars` 结构相同，活动兴趣值限定为 1 至 5 的整数。 |
 | `?features=memories` | 旧相册端沿用同样的版本号及操作者机制。返回旧格式，支持能安全转换的写入。 |
 | `?original=<小写 UUID>&index=<从 0 开始的片号>` | PUT 顺序上传原文件，GET 按相同片号下载。详情见下节。 |
 | `?media=<小写 UUID>` | GET 返回 `{image,original,size,name,mime}`。`image` 始终为 Base64 JPEG 预览，其余字段描述可下载文件。旧相册客户端仍可 PUT `{image,thumb}`，均为不带前缀的 Base64 JPEG，长边最多 2560 和 480 像素。两份内容完全相同可以重试，不能覆盖已有图片。 |
@@ -79,9 +84,11 @@ runuser -u jcp -- python3 -B /opt/jcp/manage.py migrate
 | `?audit=0` | GET 每页最多 50 条，按编号倒序，`more` 表示是否还有下一页。下一页传 `?audit=<上页最后一条的编号>`。PUT 仅允许 `{actor,action}`，动作限 `identity`、`preferences`、`login`、`logout`。 |
 | `?features=mbti` 或无参数 | 兼容旧客户端。无参数的 v1.1.0 不接收 MBTI，迁移前保存也会保留其他设备的 MBTI 设置。 |
 
-### 约会计划和爱称
+### 兴趣值、约会计划和爱称
 
-`?features=plans` 接收的 `profile` 为空对象或 `{nameA,nameB,nickA,nickB,since}`。五项均为字符串，`since` 可留空或填写有效的 `YYYY-MM-DD` 日期。两人 MBTI 可在填写姓名前设置，`data.mbti` 的 `male` 和 `female` 各自使用大写类型或空字符串。
+`?features=stars` 的 `activities[].score` 为 0.5 至 5 的数字，步长 0.5。两端共用一个评分和同一份数据版本号。两端同时写入时先成功的一方生效，另一方收到 409 后需刷新核对。
+
+`?features=stars` 和 `?features=plans` 接收的 `profile` 为空对象或 `{nameA,nameB,nickA,nickB,since}`。五项均为字符串，`since` 可留空或填写有效的 `YYYY-MM-DD` 日期。两人 MBTI 可在填写姓名前设置，`data.mbti` 的 `male` 和 `female` 各自使用大写类型或空字符串。
 
 `activities` 中移除旧 `plan` 字段，同一活动可有多条 `plans`。每条为 `{id,activityId,date,companions,notes,logId}`，编号在计划集合中唯一。活动必须存在，日期必填且为有效的 `YYYY-MM-DD`。同行和备注可为空字符串。`logId` 为空字符串表示待实现，非空时须关联同一活动的现有日记，且一篇日记最多对应一条计划。关联日记被删除或更换活动时，客户端须在同一次提交中处理对应的计划关联。
 
@@ -89,7 +96,8 @@ runuser -u jcp -- python3 -B /opt/jcp/manage.py migrate
 
 ### 旧端兼容
 
-- 旧端按原格式读取，姓名位置优先显示爱称，留空时回退到姓名。每个活动只显示最早一条待实现计划的日期，已实现的计划不参与选择。
+- 所有旧端看到的半星向上取整，例如 0.5 显示为 1，4.5 显示为 5。`plans` 和 `memories` 端保存时，服务器按活动编号核对原分数。提交的整星与显示值相同会保留精确评分，改为其他整数则按新值保存。将 4.5 改为 5 需使用支持半星的客户端。恢复历史版本时使用快照里的精确值。
+- 早于 `plans` 的旧端按原格式读取，姓名位置优先显示爱称，留空时回退到姓名。每个活动只显示最早一条待实现计划的日期，已实现的计划不参与选择。
 - 带操作者的 `?features=memories` 保存时，服务器先核对版本号，保留旧端看不到的姓名、计划和日记关联。旧端改昵称只更新爱称。支持单条待办改期、新增首条待办，以及旧端勾选完成并同时新增唯一一篇同活动日记。
 - 有多条待办时改动日期、删除仍有计划的活动、删除或改动已关联日记的活动标签、清空含隐藏备注或独立同行信息的待办等无法安全转换的写入，返回 426 和 `upgrade_required`。此时使用新版客户端重新读取并处理。没有操作者信息的更早版本仅支持读取。
 
