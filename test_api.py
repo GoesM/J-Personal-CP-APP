@@ -657,7 +657,7 @@ class ApiTest(unittest.TestCase):
         self.assertFalse(manage.migrate())
         self.assertEqual(before, inventory())
         with app.database() as db:
-            self.assertEqual(memories.schema(db), 3)
+            self.assertEqual(memories.schema(db), 4)
             self.assertEqual(app.read_snapshot(db, 0)["plans"], [])
             for rev, source in ((1, old), (2, newer)):
                 data = app.read_snapshot(db, rev)
@@ -835,7 +835,7 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(update_stars(self.two, 1, data)[0], 409)
         self.assertFalse(manage.migrate())
         with app.database() as db:
-            self.assertEqual(memories.schema(db), 3)
+            self.assertEqual(memories.schema(db), 4)
             self.assertEqual(app.read_snapshot(db, 2), exact)
         self.assertEqual(manage.restore(1, 2), 3)
         self.assertEqual(request(self.one, **STARS_QUERY)[1]["data"], data)
