@@ -1,3 +1,5 @@
+import { createLikes } from './like-actions.mjs';
+import { identityForms, identityError } from './identity.mjs';
 import { createUpdater } from './update-ui.mjs';
 import { fileSize } from './original.mjs';
 import {
@@ -98,6 +100,10 @@ async function cacheCover() {
   if (state.url === url && state.data.coverId === id) await writeLocal({ cover: { id, url, image } });
 }
 const render = () => {
+  const offsets = ['.like-category-list', '.like-filters'].map((selector) => [
+    selector,
+    root.querySelector(selector)?.scrollLeft,
+  ]);
   root.innerHTML =
     state.revision === null
       ? welcome(state, hasLegacy)
@@ -105,6 +111,19 @@ const render = () => {
         ? identityPage(state)
         : page(state, ui, hasLegacy && isEmpty(state.data));
   library.paint(root);
+  if (ui.section === 'likes') {
+    handbook.paint(root);
+    for (const [selector, offset] of offsets) {
+      const strip = root.querySelector(selector);
+      if (!strip) continue;
+      if (offset) strip.scrollLeft = offset;
+      const active = strip.querySelector('[aria-pressed=true]');
+      if (active && active.offsetWidth <= strip.clientWidth) {
+        const left = active.getBoundingClientRect().left - strip.getBoundingClientRect().left;
+        if (left < 0 || left + active.offsetWidth > strip.clientWidth) strip.scrollLeft += left - 12;
+      }
+    }
+  }
 };
 function toast(text) {
   notice.textContent = text;
@@ -113,9 +132,24 @@ function toast(text) {
   noticeTimer = setTimeout(() => notice.classList.remove('visible'), 3600);
 }
 function close() {
+  if (pendingLikeEditor) {
+    dialog.replaceChildren(pendingLikeEditor.editor);
+    dialog.scrollTop = pendingLikeEditor.scroll;
+    pendingLikeEditor = null;
+    return;
+  }
   dialog.close();
 }
 function message(error) {
+  if (['UNAUTHORIZED', 'IDENTITY_REQUIRED'].includes(error.message)) {
+    if (error.message === 'UNAUTHORIZED') toast(failed(error).message);
+    else {
+      dropIdentity();
+      toast(identityError(error).message);
+    }
+    return;
+  }
+  error = identityError(error);
   const target = dialog.open && dialog.querySelector('.error');
   if (target) {
     target.textContent = error.message;
@@ -125,11 +159,13 @@ function message(error) {
 function go(section, tab = 0) {
   close();
   ui.section = section;
+  handbook.clear();
   ui.book = newBook();
   ui.tab = tab;
   ui.filter = 0;
   render();
   window.scrollTo(0, 0);
+  if (section === 'likes') return handbook.refresh();
 }
 async function notify() {
   try {
@@ -163,6 +199,8 @@ function unlock(value) {
   accept({ ...state, ...next, status: 'online' });
 }
 function lock(url = '', status = 'offline') {
+  pendingLikeEditor = null;
+  handbook.clear();
   ui.section = 'home';
   ui.book = newBook();
   library.reset();
@@ -171,13 +209,21 @@ function lock(url = '', status = 'offline') {
   ui.selected = ui.today;
   notice.classList.remove('visible');
   notice.textContent = '';
-  accept({ ...fresh(), actor: state.actor, prefs: state.prefs, url, status });
+  accept({ ...fresh(), actor: '', prefs: state.prefs, url, status });
   if (!dialog.classList.contains('cloud-sheet')) {
     close();
     dialog.replaceChildren();
   }
 }
 function failed(error) {
+  if (error.message === 'IDENTITY_REQUIRED') {
+    dropIdentity();
+    return identityError(error);
+  }
+  if (error.message === 'IDENTITY_UNSUPPORTED') {
+    lock(state.url);
+    return identityError(error);
+  }
   if (error.message === 'UNAUTHORIZED') {
     lock(state.url, 'unauthorized');
     return Error('设备码已失效，请退出后使用新设备码登录。');
@@ -200,9 +246,24 @@ async function readCloud(automatic = false) {
   try {
     const latest = await call('cloudRead', source.revision === null ? {} : { revision: source.revision });
     if (stale()) return;
+    if (source.revision === null && latest) {
+      const auth = await resumeIdentity();
+      if (stale()) return;
+      state = { ...state, ...auth };
+    } else if (source.actor) {
+      const auth = await call('cloudIdentity');
+      if (stale()) return;
+      if (auth.actor !== source.actor) {
+        state = { ...state, locked: auth.locked };
+        dropIdentity();
+        return;
+      }
+      state = { ...state, locked: auth.locked };
+    }
     if (latest) unlock(latest);
     else if (source.status !== 'online') accept({ ...state, status: 'online' });
     else void applyIcon(source.data.mbti);
+    if (ui.section === 'likes') await handbook.refresh(automatic);
   } catch (error) {
     if (stale()) return;
     const problem = failed(error);
@@ -231,7 +292,15 @@ function space() {
         throw error;
       }
       library.reset();
-      state = { ...state, url: result.url };
+      handbook.clear();
+      let auth;
+      try {
+        auth = await resumeIdentity();
+      } catch (e) {
+        lock(result.url);
+        throw identityError(e);
+      }
+      state = { ...state, ...auth, url: result.url };
       unlock(result);
       await track('login');
     },
@@ -283,6 +352,7 @@ async function save(next, preferences = false) {
   } catch (error) {
     if (error.message === 'UNAUTHORIZED') throw failed(error);
     if (error.message.includes('无法连接云服务器')) failed(error);
+    if (error.message === 'IDENTITY_REQUIRED') throw error;
     throw Error(error.message + ' 请保留当前编辑，重试后核对云端记录。');
   } finally {
     form.inert = false;
@@ -496,6 +566,8 @@ function edit(kind, id = '', seed = {}) {
   }
 }
 async function persist(form) {
+  if (form.dataset.form.startsWith('like-')) return handbook.save(form);
+  if (['login-pin', 'pin-edit', 'pin-remove'].includes(form.dataset.form)) return pins.save(form);
   const f = new FormData(form),
     val = (k) => String(f.get(k) || '').trim(),
     num = (k) => Number(val(k)),
@@ -863,23 +935,133 @@ async function audit(before = 0) {
     next.disabled = false;
   }
 }
+const handbook = createLikes({
+  ui,
+  getState: () => state,
+  call,
+  root,
+  dialog,
+  modal,
+  submit,
+  close,
+  render,
+  toast,
+  handleError: message,
+});
+let pendingLikeEditor;
+const pins = identityForms({
+  call,
+  dialog,
+  modal,
+  submit,
+  getState: () => state,
+  switched,
+  unlocked(auth, text) {
+    state = { ...state, locked: auth.locked };
+    if (pendingLikeEditor) {
+      const { editor, scroll } = pendingLikeEditor;
+      pendingLikeEditor = null;
+      dialog.replaceChildren(editor);
+      const box = dialog.querySelector('input[name=private]');
+      box.disabled = false;
+      box.checked = true;
+      dialog.querySelector('.privacy-hint').textContent = '仅自己能查看私密条目和配图，分类名称始终共享。';
+      dialog.scrollTop = scroll;
+      render();
+      toast('已设置密码，本条已选「仅我可见」');
+      return;
+    }
+    close();
+    dialog.replaceChildren();
+    render();
+    toast(text);
+  },
+});
+
+async function resumeIdentity() {
+  const status = await call('cloudIdentity');
+  const preferred = local.actor;
+  if (['male', 'female'].includes(preferred) && status.locked?.[preferred] === false) {
+    try {
+      return await call('cloudLogin', { actor: preferred, pin: '' });
+    } catch (e) {
+      if (e.message !== 'PIN_REQUIRED') throw e;
+    }
+  }
+  // A renderer restart must not silently reopen a protected account.
+  if (status.actor) await call('cloudLogout');
+  return { actor: '', locked: status.locked };
+}
+function dropIdentity() {
+  pendingLikeEditor = null;
+  handbook.clear();
+  state = { ...state, actor: '' };
+  ui.section = 'home';
+  ui.book = newBook();
+  ui.tab = ui.filter = 0;
+  close();
+  dialog.replaceChildren();
+  notice.textContent = '';
+  notice.classList.remove('visible');
+  render();
+}
+async function switched(actor, auth) {
+  if (auth.actor !== actor) throw Error('未确认当前使用者，请重试。');
+  state = { ...state, actor, locked: auth.locked };
+  handbook.clear();
+  try {
+    await writeLocal({ actor });
+  } catch {
+    toast('未能在本机记住身份，下次需要重新选择。');
+  }
+  await track('identity');
+  dialog.replaceChildren();
+  go('home');
+}
 async function action(a, id, button) {
   const d = ui.selected;
+  if (a === 'like-setup-pin') {
+    pendingLikeEditor = { editor: dialog.firstElementChild, scroll: dialog.scrollTop };
+    pins.settings();
+    dialog.querySelector('form [data-action=close]').textContent = '返回编辑';
+    return;
+  }
+  if (a.startsWith('like-')) {
+    busy = true;
+    try {
+      return await handbook.action(a, id, button);
+    } finally {
+      busy = false;
+    }
+  }
   switch (a) {
+    case 'open-likes':
+      return go('likes');
     case 'identity':
-      return modal('本机使用者', personPicker(state.actor, state.data.profile));
-    case 'set-actor':
-      if (state.actor === id) return close();
+      return modal('本机使用者', personPicker(state.actor, state.data.profile, state.locked));
+    case 'pin-settings':
+      return pins.settings();
+    case 'pin-remove':
+      return pins.settings(true);
+    case 'lock-actor':
       busy = true;
       try {
-        await call('cloudTrack', { actor: id, action: 'identity' });
-        await writeLocal({ actor: id });
-        state = { ...state, actor: id };
-        close();
-        render();
-        toast('本机使用者已设为' + personName(state.data.profile, id));
+        dropIdentity();
+        await call('cloudLogout');
+      } finally {
+        busy = false;
+      }
+      return;
+    case 'set-actor':
+      if (!['male', 'female'].includes(id)) return;
+      if (state.actor === id) return close();
+      if (state.locked?.[id]) return pins.login(id);
+      busy = true;
+      try {
+        await switched(id, await call('cloudLogin', { actor: id, pin: '' }));
       } catch (e) {
-        throw e.message === 'UNAUTHORIZED' ? failed(e) : e;
+        if (e.message === 'PIN_REQUIRED') return pins.login(id);
+        throw e;
       } finally {
         busy = false;
       }
@@ -1121,8 +1303,19 @@ document.addEventListener('click', (event) => {
   action(target.dataset.action, target.dataset.id, target).catch(message);
 });
 bindRating(dialog);
+dialog.addEventListener('close', () => {
+  if (
+    !dialog.open &&
+    dialog.querySelector('form[data-form^="like-"],form[data-form^="pin-"],form[data-form="login-pin"]')
+  )
+    dialog.replaceChildren();
+});
 dialog.addEventListener('cancel', (event) => {
   if (busy && !dialog.classList.contains('cloud-review')) event.preventDefault();
+  else if (pendingLikeEditor) {
+    event.preventDefault();
+    close();
+  }
 });
 dialog.addEventListener('submit', async (event) => {
   if (!event.target.matches('form[data-form]')) return;
@@ -1139,6 +1332,14 @@ dialog.addEventListener('submit', async (event) => {
 });
 dialog.addEventListener('change', (event) => {
   const el = event.target;
+  if (el.name === 'likePicture') {
+    try {
+      handbook.picture(el);
+    } catch (error) {
+      message(error);
+    }
+    return;
+  }
   if (el.name === 'coverMonth') {
     const grid = el.form.querySelector('.small-grid');
     grid.innerHTML = coverGrid(state.data, el.value);
@@ -1192,6 +1393,16 @@ dialog.addEventListener('change', (event) => {
   const max = fields.calendar.value === 'lunar' ? 30 : daysIn(2000, Number(fields.month.value));
   fields.day.innerHTML = options(max, Math.min(+fields.day.value, max), '日');
 });
+// Closing to the Windows tray or leaving via Android Back is an explicit exit.
+window.cpLock = () => {
+  if (!state?.actor || !state.locked?.[state.actor]) return;
+  if (busy || dialog.dataset.cloudBusy) {
+    setTimeout(window.cpLock, 200);
+    return;
+  }
+  dropIdentity();
+  void call('cloudLogout').catch(() => {});
+};
 window.cpBack = () => {
   if (dialog.open) {
     if (dialog.dataset.cloudBusy !== 'true' && (!busy || dialog.classList.contains('cloud-review'))) close();
@@ -1206,13 +1417,15 @@ window.cpBack = () => {
     go('home');
     return true;
   }
+  window.cpLock();
   return false;
 };
 async function start() {
   local = (await call('load')) || {};
   ui.activityView = local.activityView === 'compact' ? 'compact' : 'cards';
   state = fresh();
-  state.actor = ['male', 'female'].includes(local.actor) ? local.actor : '';
+  state.actor = '';
+  handbook.clear();
   state.prefs = { ...state.prefs, ...local.prefs };
   try {
     hasLegacy = !!local.data && !isEmpty(validate(local.data));

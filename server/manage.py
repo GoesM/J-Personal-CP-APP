@@ -9,6 +9,8 @@ import sqlite3
 import sys
 
 import app
+import identity
+import likes
 import memories
 import originals
 import plans
@@ -85,14 +87,18 @@ def migrate(*, dry_run=False):
     with app.database() as db:
         db.execute("BEGIN IMMEDIATE")
         version = memories.schema(db)
-        if version == 3:
+        if version == 4:
             return False
         if version == 0:
             migrate_memories(db)
         if version < 2:
             originals.create_tables(db)
             db.execute("PRAGMA user_version=2")
-        migrate_plans(db)
+        if version < 3:
+            migrate_plans(db)
+        identity.create_tables(db)
+        likes.create_tables(db)
+        db.execute("PRAGMA user_version=4")
         if dry_run:
             db.rollback()
         return True
@@ -144,7 +150,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="Initialize the database without resetting existing records")
-    migration = commands.add_parser("migrate", help="Upgrade records to the latest schema including date plans")
+    migration = commands.add_parser("migrate", help="Upgrade records and enable identities and likes")
     migration.add_argument("--dry-run", action="store_true", help="Validate and roll back all changes")
     commands.add_parser("cleanup", help="Remove unreferenced media older than one day")
     commands.add_parser("issue", help="Write a new secret to stdout ONCE").add_argument("label")

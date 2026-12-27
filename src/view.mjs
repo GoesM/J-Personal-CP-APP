@@ -1,3 +1,4 @@
+import { likesPage } from './likes.mjs';
 import { activities } from './plans.mjs';
 import { bookPage } from './book.mjs';
 import { iconPath, iconKey } from './mbti.mjs';
@@ -43,6 +44,25 @@ import {
   LayoutGrid,
   List,
   ListFilter,
+  LockKeyhole,
+  KeyRound,
+  ShieldCheck,
+  HeartHandshake,
+  Search,
+  Pin,
+  Tags,
+  ChevronDown,
+  ArrowUp,
+  ArrowDown,
+  Utensils,
+  Shirt,
+  Gamepad2,
+  Ruler,
+  HeartPulse,
+  Flower2,
+  TriangleAlert,
+  ThumbsDown,
+  Info,
   CakeSlice,
 } from 'lucide';
 import {
@@ -103,6 +123,25 @@ const icons = {
   LayoutGrid,
   List,
   ListFilter,
+  LockKeyhole,
+  KeyRound,
+  ShieldCheck,
+  HeartHandshake,
+  Search,
+  Pin,
+  Tags,
+  ChevronDown,
+  ArrowUp,
+  ArrowDown,
+  Utensils,
+  Shirt,
+  Gamepad2,
+  Ruler,
+  HeartPulse,
+  Flower2,
+  TriangleAlert,
+  ThumbsDown,
+  Info,
   CakeSlice,
 };
 const cache = {};
@@ -133,6 +172,7 @@ export const names = {
   home: '我们',
   calendar: '日历',
   activities: '约会清单',
+  likes: '喜好',
   logs: '回忆册',
   settings: '设置',
 };
@@ -140,6 +180,7 @@ const navs = {
   home: 'House',
   calendar: 'CalendarDays',
   activities: 'Heart',
+  likes: 'HeartHandshake',
   logs: 'BookHeart',
   settings: 'Settings',
 };
@@ -248,6 +289,7 @@ function home(state, u) {
     ]
       .map(([a, ic, t, l]) => `<button ${act(a)}>${badge(ic, t, 20)}${l}${icon('Plus', 16)}</button>`)
       .join('')}</div>
+ <button class="likes-home" ${act('open-likes')}><span>${icon('HeartHandshake', 23)}</span><b>喜好手册</b><small>看看我们喜欢什么</small>${icon('ChevronRight', 17)}</button>
  <div class="columns">
  <div class="card">${calendar(state, u, true)}</div>
  <div class="stack"><section class="card upcoming">
@@ -420,6 +462,8 @@ function settings(state) {
     <small>${profile.since ? showDate(profile.since, true) + ' 在一起' : '设置姓名、爱称和恋爱起始日'}</small>
   </button>
   ${row('identity', '', 'UserRound', 'blue', '本机使用者', personName(profile, state.actor) + ' · 点击切换')}
+  ${row('pin-settings', '', 'KeyRound', 'violet', '身份密码', state.locked?.[state.actor] ? '已设置 · 修改或关闭' : '未设置 · 保护我的私密喜好')}
+  ${state.locked?.[state.actor] ? row('lock-actor', '', 'LockKeyhole', 'blue', '立即锁定', '保留设备连接，重新验证身份') : ''}
   ${row('cover', '', 'Images', 'mint', '首页合照', '从相册选择，首页和加载页同步更新')}
  <button class="row mt-entry" ${act('mbti')}><img src="${iconPath(pair)}" alt=""><span class="fill"><b>情侣图标</b><small>${esc(description)}</small></span>${icon('ChevronRight', 16)}</button>
  </section><section class="card">${section('管理与提醒')}
@@ -427,7 +471,7 @@ function settings(state) {
  ${row('preferences', '', 'Bell', 'violet', '每日提醒与周期设置', prefs.enabled ? prefs.time + ' · ' + (prefs.discreet ? '隐藏通知详情' : '显示通知详情') : '系统通知已关闭')}
  ${row('sync', '', 'Cloud', 'mint', '私人空间', (status === 'online' ? '已连接 · ' : '离线 · ') + url)}
  ${row('updates', '', 'Download', 'blue', '检查更新', 'J人情侣APP · v' + APP_VERSION)}
- <p>两人资料、MBTI、纪念日、经期、约会、回忆册和操作日志保存在自己的服务器。所有已登录的设备都可以查看和修改。</p>
+ <p>两人资料、日历、回忆册和共享喜好由两人共同维护。私密喜好仅记录者验证身份后可见。</p>
  <p>本机保存使用者选择、提醒偏好、加密的登录凭据和一张加载页合照缩略图。</p></section></div>`;
 }
 const placeholder = () => '<div class="cover-placeholder"><span>' + icon('Images', 46) + '</span></div>';
@@ -463,23 +507,36 @@ export function page(state, u, canImport) {
   const action = {
     home: 'add',
     calendar: ['day-add', 'events', 'cycles'][u.tab],
+    likes: 'like-new',
     activities: u.tab ? 'pick-plan' : 'activities',
   }[current];
   const main = {
     home,
     calendar: calendarPage,
     activities,
+    likes: likesPage,
     settings,
     logs: () => bookPage(state.data, u.book),
   };
   return `<aside><button ${act('mbti')} class="brand" title="更换情侣图标"><img src="${iconPath(state.data.mbti)}" alt="">J人情侣</button><nav>${Object.entries(
     names,
   )
-    .map(([k, n]) => btn('go', n, navs[k], current === k ? 'active' : '', k))
+    .map(([k, n]) =>
+      btn(
+        'go',
+        n,
+        navs[k],
+        current === k ||
+          (k === 'home' && current === 'likes' && window.matchMedia('(max-width:800px)').matches)
+          ? 'active'
+          : '',
+        k,
+      ),
+    )
     .join(
       '',
     )}</nav><div class="side-end">${btn('sync', online ? '私人空间' : '连接中断', online ? 'CircleCheck' : 'Cloud', 'plain')}<small>J人情侣APP · ${APP_VERSION}</small></div></aside>
- <main><header><div><h1>${names[current]}</h1><time><span class="year-prefix">${year(today)}年</span>${showDate(today)} · 星期${weekdays[weekday(today)]}</time></div>
+ <main><header><div><h1>${current === 'likes' ? '喜好手册' : names[current]}</h1><time><span class="year-prefix">${year(today)}年</span>${showDate(today)} · 星期${weekdays[weekday(today)]}</time></div>
  <div>${ib('sync', '私人空间', online ? 'CircleCheck' : 'Cloud')}${ib('reminder-list', '今日提醒', 'Bell')}${action ? btn(action, current === 'activities' ? (u.tab ? '计划一次' : '新建类型') : '添加', 'Plus', 'primary') : ''}</div></header>
  ${!online ? btn('sync', '网络中断，当前显示上次读取的内容 · 重新连接', 'RefreshCw', 'cloud-banner') : canImport ? btn('sync', '发现本机旧版记录 · 查看导入选项', 'Cloud', 'cloud-banner') : ''}${main[current](state, u)}</main>`;
 }

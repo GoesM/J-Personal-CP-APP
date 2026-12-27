@@ -155,6 +155,9 @@ public final class CoupleActivity extends Activity {
         pendingPhoto = null;
         web.removeJavascriptInterface("CoupleNative");
         web.destroy();
+        // Run after pending requests on this Activity's serial queue. A new
+        // Activity has its own Vault and cannot inherit this session.
+        cloud.execute(vault.identity::clear);
         super.onDestroy();
     }
 
@@ -289,6 +292,8 @@ public final class CoupleActivity extends Activity {
                 case "save": vault.save(args.getJSONObject("state")); break;
                 case "setCoupleIcon": value = CoupleIcons.set(this, args == null ? null : args.opt("key")); break;
                 case "cloudInfo": case "cloudConnect": case "cloudRead": case "cloudWrite": case "cloudForget":
+                case "cloudIdentity": case "cloudLogin": case "cloudPin": case "cloudLogout":
+                case "cloudLikes": case "cloudLikeWrite":
                 case "cloudMediaGet": case "cloudMediaPut": case "cloudTrack": case "cloudAudit":
                 case "cloudOriginalPut":
                     value = Cloud.invoke(vault, method, args); break;

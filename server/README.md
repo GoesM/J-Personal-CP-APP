@@ -13,7 +13,7 @@ apt-get update
 apt-get install -y git nginx gunicorn python3 python3-pil openssl curl iproute2 util-linux sqlite3
 git clone --single-branch --branch deploy-server https://github.com/GoesM/J-Personal-CP-APP.git jcp-server
 cd jcp-server
-python3 -B -m unittest -v test_api
+python3 -B -m unittest discover -v
 read -r -p '客户端访问的公网 IPv4 地址：' public_address
 bash install.sh "$public_address"
 runuser -u jcp -- python3 -B /opt/jcp/manage.py migrate
@@ -35,9 +35,33 @@ runuser -u jcp -- python3 -B /opt/jcp/manage.py list
 
 在应用的「私人空间」中填写 `https://<公网地址>/jcp` 和完整设备码，登录后本机加密保存凭据。旧版记录可在云空间为空时确认导入一次。云端为准，断网时无法确认写入成功，重新连接后请刷新并核对记录。
 
+## 已有空间启用喜好手册和身份密码
+
+v1.6.0 使用数据库结构版本 4。已有版本 3 的空间只增加身份、会话、喜好和分类等表，保留设备授权、原照片、共同记录、历史快照、版本号和操作日志。两个身份初始均未设密码。迁移前新接口返回 426。
+
+1. 按「版本和备份」备份并验证整库。如有其他应用共用 HTTPS 入口，请保留既有配置。本次继续使用相同路径和认证请求头，无需更换证书或修改代理。
+2. 审阅部署分支，运行 `python3 -B -m unittest discover -v`。从新版后端目录指向同一数据目录执行 `manage.py migrate --dry-run`，验证成功后暂停编辑、更新备份并停下旧服务。不要将版本 4 的库交给旧程序运行。
+3. 在已部署新版模块的目录执行下面的命令。手动更新服务文件时，除原有模块外还要安装 `identity.py`、`likes.py`。旧于版本 3 的空间还会按下文的顺序完成早期迁移。
+
+```bash
+runuser -u jcp -- python3 -B /opt/jcp/manage.py migrate
+systemctl restart jcp
+systemctl is-active jcp
+curl -fsS --unix-socket /run/jcp/api.sock http://localhost/health
+```
+
+确认健康接口、未授权访问保护和两台设备的身份选择功能，再让两位使用者各自设置密码。若需回退，先备份当前整库，再一起恢复升级前的程序和数据库。普通记录的版本还原不包含身份和喜好表。
+
+### 保护范围
+
+- 每个身份可设置独立的 6 位数字密码，允许前导零。首次设置前，任何持有效设备码的人均可选择未上锁的身份。两人应在受信任设备上各自尽早设定。旧客户端继续读取共同内容，对于已设密的身份，旧端无法以其名义写入共同记录或提交操作日志。
+- 身份密码使用独立随机盐和 [PBKDF2-HMAC-SHA256](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) 保存校验值。单一身份连续输错 5 次后，各台设备共同等待 15 分钟。凭据或会话不得进入 URL、访问日志、仓库或截图。身份会话绑定设备码，最长有效 12 小时。改密或关闭密码会撤销该身份此前的全部会话。使用 `revoke` 撤销设备码也会移除该设备的会话。
+- 条目默认共享。私密条目只能由已设置密码的创建者读写，无论记录的是谁的喜好。有私密条目时必须先将它们改为共享或删除，才能关闭密码。共享改私密之后，系统不能收回另一方已经看过、复制或保存到本地的资料。分类名称始终共享，请勿将惊喜内容写在分类名称里。
+- 服务器管理员或能读取备份的人仍能读取库中业务数据。密码校验不提供端到端加密，忘记密码没有客户端免验证重置入口。请妥善保管密码、服务器和备份。
+
 ## 已有约会计划的空间启用半星
 
-先备份数据库并验证，再按「更新和排查」更新服务端。已启用约会计划的空间保持数据库结构版本 3，无需运行迁移。原有整数评分和历史快照均保留。写入半星后，旧服务程序无法正确处理这些快照，回退前请先备份最新数据。
+仅升级到 v1.5.0 时，已启用约会计划的空间保持数据库结构版本 3，无需运行迁移。升级到 v1.6.0 请按上节迁移。原有整数评分和历史快照均保留。写入半星后，旧服务程序无法正确处理这些快照，回退前请先备份最新数据。
 
 ## 已有空间升级到约会计划和爱称版
 
@@ -67,14 +91,21 @@ runuser -u jcp -- python3 -B /opt/jcp/manage.py migrate
 3. 两台设备都已备好新版客户端时，暂停编辑，更新备份，然后执行 `runuser -u jcp -- python3 -B /opt/jcp/manage.py migrate`。成功后立即生效，重复执行不会重复写入日志。失败会回滚。正式迁移后请在两端重新打开空间，分别选择本机身份，核对旧日记、资料和操作日志。
 4. 无相册功能的旧端仍可按旧格式读取。独立日记、缺日期的日记、相册和图片无法在这些旧端展示，其写入返回 426 和 `upgrade_required`，避免新字段被覆盖。不要让旧服务程序直接打开已迁移的数据库。
 
-迁移保留已有版本号和时间，将旧日记作者及历史操作按约定统一标为男方。系统根据保留的相邻快照逐项重建操作，缺少前一版时标为「历史导入」，时间为该快照的 UTC 保存时间。无法还原快照之前的真实创建时间和已完全消失的记录。迁移之后，身份由客户端在本机选择并随写入声明，持有设备码的人可选择任一身份。服务端要求新日记和照片的作者与操作者一致，编辑或删除后重建同一条目也不能更换作者。归属用于共同记录，不能作为独立的身份认证凭证。
+迁移保留已有版本号和时间，将旧日记作者及历史操作按约定统一归给男生。系统根据保留的相邻快照逐项重建操作，缺少前一版时标为「历史导入」，时间为该快照的 UTC 保存时间。无法还原快照之前的真实创建时间和已完全消失的记录。服务端要求新日记和照片的作者与操作者一致，编辑或删除后重建同一条目也不能更换作者。新版本的身份保护范围见上文。
 
 ## 数据接口
 
-所有数据请求都走 `/jcp/v1/data` 并携带 `Authorization: Bearer <设备密钥>`，自定义反向代理须保留查询参数。请求体为 JSON，单次最多 4 MiB。以下查询参数互斥。
+所有数据请求都走 `/jcp/v1/data` 并携带 `Authorization: Bearer <设备密钥>`。身份登录后改用 `Authorization: Bearer <设备密钥>.<身份会话>`。自定义反向代理须保留查询参数和认证头，禁止记录认证头及请求体。请求体为 JSON，单次最多 4 MiB。以下查询参数互斥。
 
 | 查询参数 | 用途 |
 | --- | --- |
+| `?identity=1` | GET 返回 `{locked:{male,female},actor}`。无有效会话时 actor 为空字符串。 |
+| `?identity=login` | PUT `{actor,pin}`。未设密时 pin 为字符串空值，已设密时为 6 位 ASCII 数字字符串。成功替换请求携带的旧会话，返回 `{actor,locked,token}`。 |
+| `?identity=pin` | PUT `{current,next}`。首次设置时 current 为空，取消密码时 next 为空。返回格式同登录。 |
+| `?identity=logout` | PUT `{}` 注销当前会话，保留设备授权。 |
+| `?likes=1` | GET 当前身份可见的喜好。PUT 按版本保存、删除单条喜好或更新分类，返回最新可见清单。 |
+| `?likeOriginal=<小写 UUID>&index=<片号>` | 喜好图片按原文件协议上传和下载，须有身份会话。 |
+| `?likeMedia=<小写 UUID>`、`?likeThumb=<小写 UUID>` | GET 喜好图片预览或缩略图，响应格式与相册对应接口相同，需检查可见性。 |
 | `?features=stars` | GET 返回 `{revision,data}`。PUT 发送 `{revision,data,actor}`，`actor` 为 `male` 或 `female`，成功返回新版本和完整数据。活动兴趣值支持半星。 |
 | `?features=plans` | 与 `stars` 结构相同，活动兴趣值限定为 1 至 5 的整数。 |
 | `?features=memories` | 旧相册端沿用同样的版本号及操作者机制。返回旧格式，支持能安全转换的写入。 |
@@ -83,6 +114,15 @@ runuser -u jcp -- python3 -B /opt/jcp/manage.py migrate
 | `?thumb=<小写 UUID>` | GET 仅返回缩略图 `{image}`。 |
 | `?audit=0` | GET 每页最多 50 条，按编号倒序，`more` 表示是否还有下一页。下一页传 `?audit=<上页最后一条的编号>`。PUT 仅允许 `{actor,action}`，动作限 `identity`、`preferences`、`login`、`logout`。 |
 | `?features=mbti` 或无参数 | 兼容旧客户端。无参数的 v1.1.0 不接收 MBTI，迁移前保存也会保留其他设备的 MBTI 设置。 |
+
+### 喜好手册
+
+`?likes=1` 要求有效身份会话，返回 `{revision,categories,items}`。共享喜好和分类的变化会更新两人的手册版本，私密条目的增删改只更新作者的手册版本。共享改私密或转为共享时两端都会刷新。共同记录和手册分别处理版本冲突。手册按身份单独同步，不能把上一个身份的版本号用于另一个身份。
+
+- PUT `{revision,action:"save",item}`。单条字段为 `{id,subject,categoryId,attitude,title,notes,private,pinned,photoId}`。条目 id 使用小写 UUID，subject 表示谁的喜好，attitude 为 `love/like/dislike/caution/info` 之一。标题非空、最长 120，备注最长 4000。私密和置顶为布尔值。photoId 为当前会话已完整上传的一张喜好图片编号或空字符串。作者、编辑者和 UTC 时间由服务器写入 `author/editor/createdAt/updatedAt`。只有作者可以更改可见性。
+- PUT `{revision,action:"delete",id}` 删除条目。移除或替换配图时清理该图的原件和预览。喜好和相册图片不共用编号空间，无法将喜好图片直接引用到相册、合照或旧版快照。暂存上传仅在发起上传的会话内可用，绑定条目后改按当前可见性授权。共用喜好条目和每人的私密条目各自限制为 2 MiB 的 JSON，图片另计。
+- PUT `{revision,action:"categories",categories}` 按新顺序保存分类数组。分类含 `{id,title,icon}`，自定义 id 为小写 UUID，标题最长 16 且不可重复，图标选项在 `likes.py`。分类最多 30 个，必须保留 `other`。已有条目引用的分类无法删除，返回 409 和 `category_in_use`。
+- 公共操作日志保存共享条目和分类的动作，不复制正文或图片。私密操作仅在独立表中保存时间、操作者和动作，不进入共享日志。身份失效或未授权访问返回 403，达到密码重试上限返回 429 和 `pin_limited`，无权查看的图片返回 404。
 
 ### 兴趣值、约会计划和爱称
 
@@ -124,7 +164,7 @@ runuser -u jcp -- python3 -B /opt/jcp/manage.py revoke android
 
 ## 版本和备份
 
-查询最近 30 个版本及其 UTC 时间。恢复历史会新增一个版本，当前版本变化时拒绝恢复。已迁移空间恢复时保留历史日记作者和照片标注，恢复操作记为未知操作者。恢复到尚无 MBTI 的版本会清空两人的选择。
+查询普通共同记录最近 30 个版本及其 UTC 时间。恢复历史会新增一个版本，当前版本变化时拒绝恢复。已迁移空间恢复时保留历史日记作者和照片标注，恢复操作记为未知操作者。恢复到尚无 MBTI 的版本会清空两人的选择。喜好、身份、密码和会话独立于这份版本历史，恢复共同记录不会更改这些内容。
 
 ```bash
 runuser -u jcp -- python3 -B /opt/jcp/manage.py history
@@ -143,7 +183,7 @@ runuser -u jcp -- sqlite3 -readonly /var/lib/jcp/jcp.sqlite3 ".backup '$backup'"
 sqlite3 -readonly "$backup" 'PRAGMA integrity_check;'
 ```
 
-整库恢复前，核实备份来源和完整性，停止 `jcp` 服务，将现有数据目录连同 WAL、SHM 移入独立保留目录，再创建归属 `jcp:jcp`、权限 `0700` 的新数据目录。将备份安装为 `/var/lib/jcp/jcp.sqlite3`，归属 `jcp:jcp`、权限 `0600`。**备份也会恢复当时的授权状态**，启动前先用 `list` 和 `revoke` 核对并撤销失效授权。启动后验证健康检查，让各端重新登录并核对数据。
+整库恢复前，核实备份来源和完整性，停止 `jcp` 服务，将现有数据目录连同 WAL、SHM 移入独立保留目录，再创建归属 `jcp:jcp`、权限 `0700` 的新数据目录。将备份安装为 `/var/lib/jcp/jcp.sqlite3`，归属 `jcp:jcp`、权限 `0600`。**备份也会恢复当时的身份密码和授权状态**，启动前先用 `list` 和 `revoke` 核对并撤销失效授权。对于版本 4 的恢复副本，在服务仍停止时以服务用户运行 `sqlite3 /var/lib/jcp/jcp.sqlite3 'DELETE FROM identity_sessions;'` 清除旧会话。启动后验证健康检查，让各端重新登录并核对数据。
 
 ## 更新和排查
 

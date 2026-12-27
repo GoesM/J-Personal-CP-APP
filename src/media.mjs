@@ -52,7 +52,7 @@ export function jpeg(value) {
   return 'data:image/jpeg;base64,' + value;
 }
 
-export function photoLibrary(call, onUnauthorized) {
+export function photoLibrary(call, onUnauthorized, attribute = 'data-media') {
   const cache = new Map(),
     waiting = new Map();
   let epoch = 0;
@@ -87,10 +87,10 @@ export function photoLibrary(call, onUnauthorized) {
   }
   async function load(img) {
     if (!img.isConnected) return;
-    const id = img.dataset.media;
+    const id = img.getAttribute(attribute);
     try {
       const { image } = await read(id, !img.hasAttribute('data-full'));
-      if (!img.isConnected || img.dataset.media !== id) return;
+      if (!img.isConnected || img.getAttribute(attribute) !== id) return;
       img.src = jpeg(image);
       img.classList.add('ready');
     } catch {
@@ -126,7 +126,7 @@ export function photoLibrary(call, onUnauthorized) {
   );
   function paint(scope) {
     if (scope.id === 'root') observer.disconnect();
-    for (const img of scope.querySelectorAll('img[data-media]')) {
+    for (const img of scope.querySelectorAll(`img[${attribute}]`)) {
       if (img.hasAttribute('data-full')) void load(img);
       else observer.observe(img);
     }

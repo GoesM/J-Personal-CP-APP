@@ -17,6 +17,7 @@ fs.appendFileSync('dist/style.css', '\n' + fs.readFileSync('src/memories.css', '
 fs.appendFileSync('dist/style.css', '\n' + fs.readFileSync('src/plans.css', 'utf8'));
 fs.appendFileSync('dist/style.css', '\n' + fs.readFileSync('src/activities.css', 'utf8'));
 fs.appendFileSync('dist/style.css', '\n' + fs.readFileSync('src/update.css', 'utf8'));
+fs.appendFileSync('dist/style.css', '\n' + fs.readFileSync('src/likes.css', 'utf8'));
 require('esbuild').buildSync({
   entryPoints: ['src/app.mjs'],
   bundle: true,

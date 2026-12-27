@@ -225,7 +225,7 @@ test('Windows 只向通过 TLS 校验的服务器发送凭据，覆盖首次连�
   status = 404;
   await assert.rejects(client('cloudMediaGet', { id, thumb: false }), /未找到/);
   status = 403;
-  await assert.rejects(client('cloudMediaPut', { id, image, thumb }), /UNAUTHORIZED/);
+  await assert.rejects(client('cloudMediaPut', { id, image, thumb }), /FORBIDDEN/);
   const sent = calls.length;
   await assert.rejects(client('cloudWrite', initial), /本机身份/);
   await assert.rejects(client('cloudWrite', { ...initial, actor: 'both' }), /本机身份/);
@@ -278,32 +278,263 @@ function partOf(bytes, index = 0) {
 function mockTransfers(t) {
   const directory = temporary(t);
   const calls = [],
+    headers = [],
     replies = [];
   let saved = { url: 'https://example.invalid/jcp', code: 'A'.repeat(43) };
-  const client = cloudClient(
-    {
-      read: () => saved,
-      write: (_, value) => {
-        saved = value;
-      },
+  const store = {
+    read: () => saved,
+    write: (_, value) => {
+      saved = value;
     },
-    directory,
-  );
+  };
+  const client = cloudClient(store, directory);
   t.mock.method(https, 'request', (endpoint, options, receive) => {
     const req = new EventEmitter();
     req.end = (body) => {
+      headers.push(options.headers);
       calls.push({ url: endpoint.search, method: options.method, body: body && JSON.parse(body) });
       const reply = replies.shift();
       const result = Readable.from([Buffer.from(JSON.stringify(reply ?? {}))]);
-      result.statusCode = typeof reply === 'number' ? reply : reply?.error ? 400 : 200;
+      result.statusCode = typeof reply === 'number' ? reply : reply?.status || (reply?.error ? 400 : 200);
       receive(result);
     };
     return req;
   });
   const put = (index, args) => client('cloudOriginalPut', { id: testPhotoId, index, ...args });
   const save = (args = {}) => client('cloudOriginalSave', { id: testPhotoId, ...args });
-  return { directory, calls, replies, client, put, save };
+  return { directory, calls, headers, replies, client, store, put, save };
 }
+
+const identity = { actor: 'male', locked: { male: true, female: false } };
+const device = 'Bearer ' + 'A'.repeat(43);
+const login = { actor: 'male', pin: '001234' };
+
+test('Windows 会话仅驻留原生进程内存，验证或改密成功后轮换，会话与设备绑定', async (t) => {
+  const { client, calls, headers, replies, store } = mockTransfers(t);
+  const token = 'x'.repeat(43),
+    newer = 'y'.repeat(43);
+  const session = { ...identity, token };
+  const empty = { ...identity, actor: '' };
+  const initial = { revision: 0, data: {} };
+  const saved = store.read();
+  for (const pin of [1, 123456, '12345', '1234567', '123 56', '１２３４５６', ' 123456', '123456\n', null]) {
+    await assert.rejects(client('cloudLogin', { ...login, pin }), /6 位数字/);
+  }
+  await assert.rejects(client('cloudLogin', { ...login, actor: 'all' }), /本机身份/);
+  await assert.rejects(client('cloudLikes'), /IDENTITY_REQUIRED/);
+  assert.equal(calls.length, 0);
+  replies.push({ ...empty, token }, session, session, initial, { ok: true });
+  assert.deepEqual(await client('cloudIdentity'), empty);
+  assert.deepEqual(await client('cloudLogin', { ...login, token: 'forged' }), identity);
+  assert.deepEqual(await client('cloudIdentity'), identity);
+  assert.deepEqual(await client('cloudRead'), initial);
+  await client('cloudTrack', { actor: 'male', action: 'identity' });
+  assert.deepEqual(calls[0], { method: 'GET', url: '?identity=1', body: null });
+  assert.deepEqual(calls[1], { method: 'PUT', url: '?identity=login', body: login });
+  assert.deepEqual(
+    headers.map((h) => h.Authorization),
+    [device, device, ...Array(3).fill(device + '.' + token)],
+  );
+  assert.equal(store.read(), saved);
+  assert(!JSON.stringify(saved).includes(token));
+  await assert.rejects(cloudClient(store)('cloudLikes'), /IDENTITY_REQUIRED/);
+  const change = { current: login.pin, next: '000891' };
+  replies.push(
+    { status: 403, error: 'pin_invalid' },
+    session,
+    { ...session, token: newer },
+    { ...session, token: newer },
+  );
+  await assert.rejects(client('cloudLogin', { actor: 'female', pin: '998877' }), /PIN_INVALID/);
+  assert.deepEqual(await client('cloudIdentity'), identity);
+  assert.deepEqual(await client('cloudPin', { ...change, actor: 'female' }), identity);
+  assert.deepEqual(calls.at(-1), { method: 'PUT', url: '?identity=pin', body: change });
+  assert.equal(headers.at(-1).Authorization, device + '.' + token);
+  assert.deepEqual(await client('cloudIdentity'), identity);
+  assert.equal(headers.at(-1).Authorization, device + '.' + newer);
+  assert.equal(store.read(), saved);
+  replies.push(initial, empty);
+  await client('cloudConnect', { url: 'https://another.invalid', code: 'B'.repeat(43) });
+  assert.equal(headers.at(-1).Authorization, 'Bearer ' + 'B'.repeat(43));
+  await client('cloudIdentity');
+  assert.equal(headers.at(-1).Authorization, 'Bearer ' + 'B'.repeat(43));
+  await assert.rejects(client('cloudLikes'), /IDENTITY_REQUIRED/);
+});
+
+test('Windows 在失效会话、退出时凭据损坏或同一设备切换身份后不复用旧会话', async (t) => {
+  const { client, headers, replies, store, directory } = mockTransfers(t);
+  const first = { ...identity, token: 's'.repeat(43) };
+  const second = { ...identity, actor: 'female', token: 't'.repeat(43) };
+  const empty = { ...identity, actor: '' };
+  const stored = structuredClone(store.read());
+  const storeSpy = t.mock.method(store, 'write');
+  replies.push(first, second, second, empty, first, empty);
+  await client('cloudLogin', login);
+  await client('cloudLogin', { actor: 'female', pin: '' });
+  assert.equal(headers.at(-1).Authorization, device + '.' + first.token);
+  assert.equal((await client('cloudIdentity')).actor, 'female');
+  assert.equal(headers.at(-1).Authorization, device + '.' + second.token);
+  await client('cloudIdentity');
+  await assert.rejects(client('cloudLikes'), /IDENTITY_REQUIRED/);
+  await client('cloudLogin', login);
+  assert.equal(headers.at(-1).Authorization, device);
+  const read = store.read;
+  store.read = () => {
+    throw Error('凭据损坏');
+  };
+  await assert.rejects(client('cloudLogout'), /凭据损坏/);
+  store.read = read;
+  await client('cloudIdentity');
+  assert.equal(headers.at(-1).Authorization, device);
+  assert.equal(storeSpy.mock.callCount(), 0);
+  assert.deepEqual(store.read(), stored);
+  assert.deepEqual(fs.readdirSync(directory), []);
+});
+
+test('Windows 只转发约定的身份错误码，设备拒绝和登录过期分开，退出失败也清掉会话', async (t) => {
+  const { client, calls, headers, replies } = mockTransfers(t);
+  const session = { ...identity, token: 'z'.repeat(43) };
+  replies.push({ error: 'invalid_query' }, session);
+  await assert.rejects(client('cloudIdentity'), /^Error: IDENTITY_UNSUPPORTED$/);
+  assert.equal(calls.length, 1);
+  await client('cloudLogin', login);
+  for (const [status, error, expected] of [
+    [403, 'pin_required', 'PIN_REQUIRED'],
+    [403, 'pin_invalid', 'PIN_INVALID'],
+    [403, 'private_requires_pin', 'PRIVATE_REQUIRES_PIN'],
+    [403, 'private_exists', 'PRIVATE_EXISTS'],
+    [403, 'other-untrusted-details', 'FORBIDDEN'],
+    [429, 'pin_limited', 'PIN_LIMITED'],
+    [409, 'category_in_use', 'CATEGORY_IN_USE'],
+    [409, 'revision_conflict', 'CONFLICT'],
+    [403, 'identity_required', 'IDENTITY_REQUIRED'],
+  ]) {
+    replies.push({ status, error });
+    await assert.rejects(client('cloudLikes'), { message: expected });
+    assert.equal(headers.at(-1).Authorization, device + '.' + session.token);
+  }
+  await assert.rejects(client('cloudLikes'), /IDENTITY_REQUIRED/);
+  replies.push(session, 503, session, { ok: true }, session, { ...identity, actor: '' });
+  for (const success of [false, true]) {
+    await client('cloudLogin', login);
+    if (success) assert.deepEqual(await client('cloudLogout'), { ok: true });
+    else await assert.rejects(client('cloudLogout'), /响应异常/);
+    assert.deepEqual(calls.at(-1), { method: 'PUT', url: '?identity=logout', body: {} });
+    await assert.rejects(client('cloudLikes'), /IDENTITY_REQUIRED/);
+  }
+  await client('cloudLogin', login);
+  await client('cloudIdentity');
+  await assert.rejects(client('cloudLikes'), /IDENTITY_REQUIRED/);
+  replies.push({ ...session, token: 'invalid' }, session, 401);
+  await assert.rejects(client('cloudLogin', login), /数据不完整/);
+  await client('cloudLogin', login);
+  await assert.rejects(client('cloudLikes'), /UNAUTHORIZED/);
+  await assert.rejects(client('cloudLikes'), /IDENTITY_REQUIRED/);
+});
+
+test('Windows 喜好读写按字段传递，作者和时间由服务端决定，不发送会话以外的认证数据', async (t) => {
+  const { client, calls, headers, replies } = mockTransfers(t);
+  const token = 'x'.repeat(43);
+  const categories = [{ id: 'food', title: '口味', icon: 'Coffee' }];
+  const item = {
+    id: testPhotoId,
+    subject: 'female',
+    categoryId: 'food',
+    attitude: 'like',
+    title: '抹茶',
+    notes: '少冰',
+    private: true,
+    pinned: true,
+    photoId: '',
+  };
+  const date = '2026-12-20T08:00:00Z';
+  const row = { ...item, author: 'male', editor: 'male', createdAt: date, updatedAt: date };
+  const read = { revision: 1, categories, items: [row] };
+  const extra = { ...read, token, items: [{ ...row, token }], categories: [{ ...categories[0], token }] };
+  const removed = { revision: 2, categories, items: [] };
+  replies.push({ ...identity, token }, extra, extra, removed, removed);
+  await client('cloudLogin', login);
+  assert.deepEqual(await client('cloudLikes'), read);
+  assert.deepEqual(
+    await client('cloudLikeWrite', {
+      action: 'save',
+      revision: 0,
+      item: { ...row, author: 'female', token },
+    }),
+    read,
+  );
+  assert.deepEqual(
+    await client('cloudLikeWrite', { action: 'delete', revision: 1, id: testPhotoId }),
+    removed,
+  );
+  assert.deepEqual(
+    await client('cloudLikeWrite', { action: 'categories', revision: 2, categories: extra.categories }),
+    removed,
+  );
+  assert.deepEqual(
+    calls.slice(1).map((c) => c.body),
+    [
+      null,
+      { action: 'save', revision: 0, item },
+      { action: 'delete', revision: 1, id: testPhotoId },
+      { action: 'categories', revision: 2, categories },
+    ],
+  );
+  assert(calls.slice(1).every((c) => c.url === '?likes=1'));
+  assert(headers.slice(1).every((h) => h.Authorization === device + '.' + token));
+  replies.push({ ...read, items: [{ ...row, author: 'female' }] });
+  await assert.rejects(client('cloudLikes'), /FORBIDDEN/);
+  await assert.rejects(
+    client('cloudLikeWrite', { action: 'save', revision: 1, item: { ...item, private: 0 } }),
+    /格式/,
+  );
+  await assert.rejects(client('cloudLikeWrite', { action: 'delete', revision: 1, id: '../' }), /参数/);
+  const count = calls.length;
+  await client('cloudForget');
+  await assert.rejects(client('cloudLikes'), /UNAUTHORIZED/);
+  assert.equal(calls.length, count);
+});
+
+test('Windows 喜好原图和两种预览全程限定身份及范围，每个分片都携带会话', async (t) => {
+  const { client, calls, headers, replies, put, save, directory } = mockTransfers(t);
+  const token = 'z'.repeat(43);
+  const image = '/9j/AAH/2Q==';
+  const bytes = largePng(),
+    first = partOf(bytes),
+    last = partOf(bytes, 1);
+  const scope = 'likes',
+    id = testPhotoId;
+  for (const method of ['cloudMediaGet', 'cloudOriginalPut', 'cloudOriginalSave']) {
+    await assert.rejects(client(method, { id, scope }), /IDENTITY_REQUIRED/);
+    await assert.rejects(client(method, { id, scope: 'unknown' }), /范围/);
+  }
+  replies.push(
+    { ...identity, token },
+    { ok: true, complete: false },
+    { ok: true, complete: true },
+    { image },
+    { image },
+    first,
+    last,
+  );
+  await client('cloudLogin', login);
+  await put(0, { ...first, scope });
+  await put(1, { ...last, scope });
+  for (const thumb of [true, false])
+    assert.deepEqual(await client('cloudMediaGet', { id, scope, thumb }), { image });
+  const saved = await save({ scope });
+  assert.deepEqual(fs.readFileSync(path.join(directory, saved.name)), bytes);
+  const chunks = [0, 1].map((i) => '?likeOriginal=' + id + '&index=' + i);
+  assert.deepEqual(
+    calls.slice(1).map((c) => c.url),
+    [...chunks, '?likeThumb=' + id, '?likeMedia=' + id, ...chunks],
+  );
+  assert(headers.slice(1).every((h) => h.Authorization === device + '.' + token));
+  replies.push(first, { status: 403, error: 'identity_required' });
+  await assert.rejects(save({ scope }), /IDENTITY_REQUIRED/);
+  assert.deepEqual(fs.readdirSync(directory), [saved.name]);
+  await assert.rejects(save({ scope }), /IDENTITY_REQUIRED/);
+});
 
 test('Windows 仅在旧服务拒绝新版接口时回退，半星不降级，服务升级后直接保留原评分', async (t) => {
   const { calls, replies, client } = mockTransfers(t);

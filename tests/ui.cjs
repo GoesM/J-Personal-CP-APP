@@ -481,6 +481,7 @@ module.exports = async (win, app) => {
     await click('set-actor', 'female');
     await dismissed();
     assert.equal(await js("window.cp.invoke('load').then(s=>s.actor)"), 'female');
+    await click('go', 'settings');
     assert.match((await values('[data-action=identity]'))[0], /小雪/);
     win.setContentSize(390, 844);
     await click('cover');
@@ -500,7 +501,7 @@ module.exports = async (win, app) => {
     const noTags = (await readCloud()).data.logs.at(-1);
     assert.equal(noTags.author, 'female');
     for (const field of ['date', 'eventId', 'activityId', 'albumId']) assert.equal(noTags[field], '');
-    const files = async (count) =>
+    const files = async (count, inputName = 'pictures') =>
       js(`(async()=>{
       const dt=new DataTransfer();
       for(let n=0;n<${count};n++){
@@ -518,7 +519,7 @@ module.exports = async (win, app) => {
         }
         dt.items.add(new File([await new Promise(r=>c.toBlob(r))],n+'.png',{type:'image/png'}));
       }
-      const input=document.querySelector('[name=pictures]');
+      const input=document.querySelector('[name=${inputName}]');
       input.files=dt.files;input.dispatchEvent(new Event('change',{bubbles:true}));
       return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',await dt.files[0].arrayBuffer())));
     })()`);
@@ -691,6 +692,9 @@ module.exports = async (win, app) => {
     await until("window.cp.invoke('load').then(s=>!!s.cover)");
     await require('./activity-ui.cjs')({
       win, js, click, fill, field, ids, until, visible, reload, shot, readCloud,
+    });
+    await require('./likes-ui.cjs')({
+      win, js, click, fill, field, ids, until, visible, reload, shot, readCloud, files,
     });
     await click('sync');
     await click('@forget');

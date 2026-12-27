@@ -30,7 +30,7 @@ class Problem(Exception):
 
 def schema(db):
     version = db.execute("PRAGMA user_version").fetchone()[0]
-    if version not in (0, 1, 2, 3):
+    if version not in (0, 1, 2, 3, 4):
         raise Problem(503, "unsupported_schema")
     return version
 
@@ -91,17 +91,19 @@ def create_tables(db):
 
 def cleanup(db):
     # Retained revisions always win, regardless of when the bytes were uploaded.
+    version = schema(db)
     pending = 0
-    if schema(db) >= 2:
+    if version >= 2:
         pending = db.execute("""
             DELETE FROM originals
             WHERE ready_id IS NULL AND staged_at < datetime('now', '-1 day')
         """).rowcount
+    keep_likes = " AND NOT EXISTS (SELECT 1 FROM like_items WHERE media_id=media.id)" if version >= 4 else ""
     return pending + db.execute("""
         DELETE FROM media
         WHERE staged_at < datetime('now', '-1 day')
           AND NOT EXISTS (SELECT 1 FROM photo_refs WHERE media_id=media.id)
-    """).rowcount
+    """ + keep_likes).rowcount
 
 
 def decode_jpeg(value, max_side):

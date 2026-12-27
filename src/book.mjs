@@ -151,14 +151,14 @@ export function chooseCover(data) {
     <label class="field">月相册<select name="coverMonth"><option value="all">全部照片（${data.photos.length}）</option>${months.map((m) => `<option value="${esc(m.key)}">${esc(m.title)}（${m.rows.length}）</option>`).join('')}</select></label>
     <div class="snap-grid small-grid">${coverGrid(data)}</div>`;
 }
-export function personPicker(actor, profile) {
+export function personPicker(actor, profile, locked = {}) {
   const same = personName(profile, 'male') === personName(profile, 'female');
-  return `<p>选择这台设备的使用者。新照片、日记和操作都会标记为本人，随时可在设置中切换。</p>
-  <div class="who-choices">${['male', 'female'].map((a) => `<button ${act('set-actor', a)} aria-pressed="${a === actor}"><span>${icon('UserRound', 26)}</span><b>${esc(personName(profile, a))}</b><small>${same ? (a === 'male' ? '男生 · ' : '女生 · ') : ''}${a === actor ? '当前使用者' : '选择此身份'}</small></button>`).join('')}</div>`;
+  return `<p>选择本机使用者。设置过身份密码的人需要输入 6 位数字才能进入。</p>
+  <div class="who-choices">${['male', 'female'].map((a) => `<button ${act('set-actor', a)} aria-pressed="${a === actor}"><span>${icon(locked[a] ? 'LockKeyhole' : 'UserRound', 26)}</span><b>${esc(personName(profile, a))}</b><small>${same ? (a === 'male' ? '男生 · ' : '女生 · ') : ''}${a === actor ? '当前使用者' : locked[a] ? '需要密码' : '选择此身份'}</small></button>`).join('')}</div>`;
 }
 export function identityPage(state) {
   return `<div class="entrance"><div class="card who-intro"><div class="app-sign"><img src="icon.svg" alt="">我们的私人空间</div>
-    <h1>谁在使用这台设备？</h1>${personPicker('', state.data.profile)}
+    <h1>谁在使用这台设备？</h1>${personPicker('', state.data.profile, state.locked)}
     ${btn('sync', '管理私人空间', 'Cloud', 'link')}</div></div>`;
 }
 export function auditRows(items, profile) {

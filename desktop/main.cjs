@@ -85,6 +85,12 @@ async function invoke(method, args) {
       store.write('state', args.state);
       return true;
     case 'cloudRead':
+    case 'cloudIdentity':
+    case 'cloudLogin':
+    case 'cloudPin':
+    case 'cloudLogout':
+    case 'cloudLikes':
+    case 'cloudLikeWrite':
     case 'cloudWrite':
     case 'cloudMediaPut':
     case 'cloudMediaGet':
@@ -229,6 +235,7 @@ async function start() {
   win.on('close', (event) => {
     if (!quitting && tray && (schedule?.enabled || downloading || savingPhoto)) {
       event.preventDefault();
+      void win.webContents.executeJavaScript('window.cpLock?.()').catch(() => {});
       win.hide();
     }
   });

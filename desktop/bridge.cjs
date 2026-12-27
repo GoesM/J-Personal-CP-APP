@@ -110,6 +110,56 @@ const validRevision = (v) => Number.isSafeInteger(v) && v >= 0;
 const validImage = (v) =>
   typeof v === 'string' && v.length % 4 === 0 && /^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(v);
 const validId = (id) => typeof id === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id);
+const validActor = (actor) => actor === 'male' || actor === 'female';
+const validPin = (pin) => typeof pin === 'string' && /^(?:[0-9]{6})?$/.test(pin);
+
+// Copy the allowed wire fields in both directions. The renderer never controls
+// the author, editor or timestamps and cannot smuggle credentials into a row.
+function categoryFields({ id, title, icon }) {
+  if (![id, title, icon].every((v) => typeof v === 'string')) throw Error('喜好分类格式无效。');
+  return { id, title, icon };
+}
+
+function likeFields({ id, subject, categoryId, attitude, title, notes, private: hidden, pinned, photoId }) {
+  if (
+    !validId(id) ||
+    !validActor(subject) ||
+    ![categoryId, attitude, title, notes].every((v) => typeof v === 'string') ||
+    typeof hidden !== 'boolean' ||
+    typeof pinned !== 'boolean' ||
+    !(photoId === '' || validId(photoId))
+  )
+    throw Error('喜好条目格式无效。');
+  return { id, subject, categoryId, attitude, title, notes, private: hidden, pinned, photoId };
+}
+
+function likePayload({ revision, action, id, item, categories }) {
+  if (!validRevision(revision)) throw Error('云端版本号无效。');
+  if (action === 'save' && item) return { revision, action, item: likeFields(item) };
+  if (action === 'delete' && validId(id)) return { revision, action, id };
+  if (action === 'categories' && Array.isArray(categories))
+    return { revision, action, categories: categories.map(categoryFields) };
+  throw Error('喜好操作参数无效。');
+}
+
+function likesResponse({ revision, categories, items }) {
+  if (!validRevision(revision) || !Array.isArray(categories) || !Array.isArray(items)) throw Error();
+  return {
+    revision,
+    categories: categories.map(categoryFields),
+    items: items.map((item) => {
+      const { author, editor, createdAt, updatedAt } = item;
+      if (
+        !validActor(author) ||
+        !validActor(editor) ||
+        typeof createdAt !== 'string' ||
+        typeof updatedAt !== 'string'
+      )
+        throw Error();
+      return { ...likeFields(item), author, editor, createdAt, updatedAt };
+    }),
+  };
+}
 
 // A remote filename is a label only. Never use it as a path or let it
 // choose an executable extension, an alternate data stream or a DOS device.
@@ -174,14 +224,35 @@ function originalPart(value, index) {
 // field by field to avoid sending UI-only state or unrelated credentials.
 function cloudRequest(method, args = {}) {
   const { revision, data, actor, action, id, image, thumb, before, index } = args;
-  if ((method === 'cloudWrite' || method === 'cloudTrack') && actor !== 'male' && actor !== 'female')
+  if (['cloudWrite', 'cloudTrack', 'cloudLogin'].includes(method) && !validActor(actor))
     throw Error('请先选择本机身份。');
+  const like = args.scope === 'likes';
+  if (
+    args.scope !== undefined &&
+    (!like || !['cloudMediaGet', 'cloudOriginalPut', 'cloudOriginalSave'].includes(method))
+  )
+    throw Error('照片范围无效。');
   if (
     ['cloudMediaGet', 'cloudMediaPut', 'cloudOriginalPut', 'cloudOriginalSave'].includes(method) &&
     !validId(id)
   )
     throw Error('照片编号无效。');
   switch (method) {
+    case 'cloudIdentity':
+      return { query: 'identity=1' };
+    case 'cloudLogin':
+      if (!validPin(args.pin)) throw Error('身份密码须为 6 位数字。');
+      return { query: 'identity=login', payload: { actor, pin: args.pin } };
+    case 'cloudPin':
+      if (!validPin(args.current) || !validPin(args.next) || (!args.current && !args.next))
+        throw Error('身份密码须为 6 位数字。');
+      return { query: 'identity=pin', payload: { current: args.current, next: args.next } };
+    case 'cloudLogout':
+      return { query: 'identity=logout', payload: {} };
+    case 'cloudLikes':
+      return { query: 'likes=1' };
+    case 'cloudLikeWrite':
+      return { query: 'likes=1', payload: likePayload(args) };
     case 'cloudConnect':
     case 'cloudRead':
       if (revision !== undefined && !validRevision(revision)) throw Error('云端版本号无效。');
@@ -195,11 +266,12 @@ function cloudRequest(method, args = {}) {
       return { query: 'media=' + id, payload: { image, thumb } };
     case 'cloudMediaGet':
       if (typeof thumb !== 'boolean') throw Error('照片读取参数无效。');
+      if (like) return { query: (thumb ? 'likeThumb=' : 'likeMedia=') + id };
       return { query: (thumb ? 'thumb=' : 'media=') + id };
     case 'cloudOriginalPut':
     case 'cloudOriginalSave': {
       if (!validRevision(index) || index >= maxOriginal / partSize) throw Error('原图分片编号无效。');
-      const query = 'original=' + id + '&index=' + index;
+      const query = (like ? 'likeOriginal=' : 'original=') + id + '&index=' + index;
       if (method === 'cloudOriginalSave') return { query };
       const { size, sha256, name, mime } = originalPart(args, index);
       return { query, payload: { chunk: args.chunk, size, sha256, name, mime } };
@@ -217,6 +289,25 @@ function cloudRequest(method, args = {}) {
 
 function cloudResponse(method, result, args) {
   switch (method) {
+    case 'cloudIdentity':
+    case 'cloudLogin':
+    case 'cloudPin': {
+      const { actor, locked, token } = result;
+      if (typeof locked?.male !== 'boolean' || typeof locked?.female !== 'boolean') throw Error();
+      const identity = { actor, locked: { male: locked.male, female: locked.female } };
+      if (method === 'cloudIdentity') {
+        if (actor !== '' && !validActor(actor)) throw Error();
+        return identity;
+      }
+      if (!validActor(actor) || (method === 'cloudLogin' && actor !== args.actor)) throw Error();
+      if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw Error();
+      // Only cloudClient consumes this result and strips the ephemeral token.
+      return { ...identity, token };
+    }
+    case 'cloudLikes':
+    case 'cloudLikeWrite':
+      return likesResponse(result);
+    case 'cloudLogout':
     case 'cloudMediaPut':
     case 'cloudTrack':
       if (result?.ok !== true) throw Error();
@@ -271,6 +362,15 @@ function wholeStars(activities) {
   );
 }
 
+const identityErrors = new Set([
+  'identity_required',
+  'pin_required',
+  'pin_invalid',
+  'private_requires_pin',
+  'private_exists',
+  'forbidden',
+]);
+
 async function exchange(config, method, args, legacy = false) {
   const { query, payload, revision } = cloudRequest(method, args);
   const body = payload ? Buffer.from(JSON.stringify(payload)) : null;
@@ -282,7 +382,7 @@ async function exchange(config, method, args, legacy = false) {
   try {
     if (config.pin) socket = await pinnedConnection(endpoint, config.pin, signal);
     const headers = {
-      Authorization: 'Bearer ' + config.token,
+      Authorization: 'Bearer ' + config.token + (config.session ? '.' + config.session : ''),
       Accept: 'application/json',
       'User-Agent': 'J-Personal-CP-APP',
       'Cache-Control': 'no-store',
@@ -314,7 +414,17 @@ async function exchange(config, method, args, legacy = false) {
   try {
     const status = response.statusCode;
     if (status === 304 && method === 'cloudRead' && revision !== undefined) return null;
-    if (status === 401 || status === 403) throw Error('UNAUTHORIZED');
+    if (status === 401) throw Error('UNAUTHORIZED');
+    // Decode only a bounded, known error code. Never forward a raw server
+    // message (or a PIN/session accidentally echoed by a reverse proxy).
+    const problem = [400, 403, 409, 429].includes(status)
+      ? (await readJson(response, 1024).catch(() => null))?.error
+      : null;
+    if (status === 403) throw Error(identityErrors.has(problem) ? problem.toUpperCase() : 'FORBIDDEN');
+    if (status === 429 && problem === 'pin_limited') throw Error('PIN_LIMITED');
+    if (status === 409 && problem === 'category_in_use') throw Error('CATEGORY_IN_USE');
+    if (status === 400 && method === 'cloudIdentity' && problem === 'invalid_query')
+      throw Error('IDENTITY_UNSUPPORTED');
     if (status === 404 && (method === 'cloudMediaGet' || method === 'cloudOriginalSave'))
       throw Error('云端未找到这张照片。');
     if (status === 400 && method === 'cloudOriginalPut')
@@ -325,13 +435,10 @@ async function exchange(config, method, args, legacy = false) {
     if (status === 409) throw Error('CONFLICT');
     // The 1.4 server rejects unknown features before reading the document.
     // Never retry validation errors or send a fractional score to that endpoint.
-    if (status === 400 && query === 'features=stars' && !legacy) {
-      const problem = await readJson(response, 1024).catch(() => null);
-      if (problem?.error === 'invalid_query') {
-        if (payload && !wholeStars(payload.data.activities))
-          throw Error('当前私人空间暂不支持半星。请先升级私人空间服务，或选择整星后再保存。');
-        return exchange(config, method, args, true);
-      }
+    if (status === 400 && query === 'features=stars' && !legacy && problem === 'invalid_query') {
+      if (payload && !wholeStars(payload.data.activities))
+        throw Error('当前私人空间暂不支持半星。请先升级私人空间服务，或选择整星后再保存。');
+      return exchange(config, method, args, true);
     }
     if (status === 400 && (method === 'cloudConnect' || method === 'cloudRead'))
       throw Error('无法读取约会计划。请核对服务地址，并确认管理员已升级私人空间服务。');
@@ -353,15 +460,15 @@ async function exchange(config, method, args, legacy = false) {
   }
 }
 
-async function saveOriginal(config, id, directory) {
+async function saveOriginal(config, { id, scope }, directory) {
   if (!directory || !path.isAbsolute(directory)) throw Error('无法访问下载目录。');
   // Keep one bounded buffer. Do not persist any bytes until the digest of
   // the whole file matches, even if the last response is interrupted.
-  const { bytes, ...info } = await exchange(config, 'cloudOriginalSave', { id, index: 0 });
+  const { bytes, ...info } = await exchange(config, 'cloudOriginalSave', { id, scope, index: 0 });
   const file = Buffer.alloc(info.size);
   bytes.copy(file);
   for (let index = 1; index * partSize < info.size; index++) {
-    const part = await exchange(config, 'cloudOriginalSave', { id, index });
+    const part = await exchange(config, 'cloudOriginalSave', { id, scope, index });
     if (Object.keys(info).some((key) => part[key] !== info[key]))
       throw Error('原图分片信息不一致，请重新下载。');
     part.bytes.copy(file, index * partSize);
@@ -394,8 +501,12 @@ function cloudClient(store, downloads) {
   // Serialize connection changes with writes so one device never combines
   // the previous server's URL with the new server's credential.
   let queue = Promise.resolve();
+  // Native-only, process-local and bound to the exact device and server. A
+  // replacement connection must never receive the current identity's token.
+  let session;
   async function invoke(method, args) {
     if (method === 'cloudForget') {
+      session = undefined;
       store.write('cloud', null);
       return true;
     }
@@ -404,14 +515,49 @@ function cloudClient(store, downloads) {
       const result = await exchange(config, method);
       const { url, code } = config;
       store.write('cloud', { url, code });
+      session = undefined;
       return { url, ...result };
     }
-    const stored = store.read('cloud');
-    if (method === 'cloudInfo') return stored ? { url: cloudConfig(stored).url } : null;
-    if (!stored) throw Error('UNAUTHORIZED');
-    const config = cloudConfig(stored);
-    if (method === 'cloudOriginalSave') return saveOriginal(config, args.id, downloads);
-    return exchange(config, method, args);
+    try {
+      const stored = store.read('cloud');
+      if (!stored) {
+        session = undefined;
+        if (method === 'cloudInfo') return null;
+        throw Error('UNAUTHORIZED');
+      }
+      const config = cloudConfig(stored);
+      if (session && (session.url !== config.url || session.code !== config.code)) session = undefined;
+      if (method === 'cloudInfo') return { url: config.url };
+      config.session = session?.token;
+      if (
+        !session &&
+        (['cloudPin', 'cloudLikes', 'cloudLikeWrite'].includes(method) || args.scope === 'likes')
+      )
+        throw Error('IDENTITY_REQUIRED');
+      if (method === 'cloudOriginalSave') return await saveOriginal(config, args, downloads);
+      const result = await exchange(config, method, args);
+      if (method === 'cloudLogin' || method === 'cloudPin') {
+        const { token, actor, locked } = result;
+        if (method === 'cloudPin' && actor !== session.actor) throw Error('IDENTITY_REQUIRED');
+        session = { url: config.url, code: config.code, actor, token };
+        return { actor, locked };
+      }
+      if (method === 'cloudIdentity') {
+        if (!result.actor) session = undefined;
+        else if (result.actor !== session?.actor) throw Error('IDENTITY_REQUIRED');
+      }
+      if (
+        (method === 'cloudLikes' || method === 'cloudLikeWrite') &&
+        result.items.some((row) => row.private && row.author !== session.actor)
+      )
+        throw Error('FORBIDDEN');
+      return result;
+    } catch (error) {
+      if (error.message === 'IDENTITY_REQUIRED' || error.message === 'UNAUTHORIZED') session = undefined;
+      throw error;
+    } finally {
+      if (method === 'cloudLogout') session = undefined;
+    }
   }
   return (method, args = {}) => {
     const result = queue.then(() => invoke(method, args));

@@ -7,6 +7,7 @@ let connected = false;
 let revision = 0;
 const media = new Map(),
   audit = [];
+const likes = require('./fake-likes.cjs')(record);
 function record(actor, action, kind) {
   audit.unshift({ id: audit.length + 1, actor, action, kind, at: new Date().toISOString(), detail: '' });
 }
@@ -33,10 +34,20 @@ module.exports = async (method, args = {}) => {
     case 'cloudConnect':
       if (args.url !== device.url || args.code !== device.code) throw Error('UNAUTHORIZED');
       connected = true;
+      likes.logout();
       return { url: device.url, ...snapshot() };
     case 'cloudForget':
       connected = false;
+      likes.logout();
       return true;
+    case 'cloudIdentity':
+    case 'cloudLogin':
+    case 'cloudPin':
+    case 'cloudLogout':
+    case 'cloudLikes':
+    case 'cloudLikeWrite':
+      if (!connected) throw Error('UNAUTHORIZED');
+      return likes.invoke(method, args);
     case 'cloudTrack':
       record(args.actor, '设置', args.action === 'identity' ? '使用者' : '私人空间');
       return { ok: true };
@@ -48,9 +59,10 @@ module.exports = async (method, args = {}) => {
       const { nativeImage } = require('electron');
       const { createHash } = require('node:crypto');
       const { id, index, chunk, size, sha256, mime, name } = args;
-      const parts = media.get(id)?.parts || [];
+      const store = likes.photoStore(media, args, true);
+      const parts = store.get(id)?.parts || [];
       parts[index] = Buffer.from(chunk, 'base64');
-      media.set(id, { parts });
+      store.set(id, { parts });
       const bytes = Buffer.concat(parts);
       if (bytes.length < size) return { ok: true, complete: false };
       if (bytes.length !== size || createHash('sha256').update(bytes).digest('hex') !== sha256)
@@ -58,11 +70,11 @@ module.exports = async (method, args = {}) => {
       const pic = nativeImage.createFromBuffer(bytes);
       const image = pic.toJPEG(90).toString('base64');
       const thumb = pic.resize({ width: 300 }).toJPEG(80).toString('base64');
-      media.set(id, { parts, sha256, size, mime, name, image, thumb, original: true });
+      store.set(id, { parts, sha256, size, mime, name, image, thumb, original: true });
       return { ok: true, complete: true };
     }
     case 'cloudOriginalSave': {
-      const { name, original, sha256 } = media.get(args.id);
+      const { name, original, sha256 } = likes.photoStore(media, args).get(args.id);
       module.exports.downloaded = sha256;
       return { ok: true, name, original };
     }
@@ -70,7 +82,7 @@ module.exports = async (method, args = {}) => {
       media.set(args.id, args);
       return { ok: true };
     case 'cloudMediaGet': {
-      const { image, thumb, name, size, mime, original } = media.get(args.id);
+      const { image, thumb, name, size, mime, original } = likes.photoStore(media, args).get(args.id);
       return args.thumb ? { image: thumb } : { image, name, size, mime, original };
     }
     case 'cloudRead':

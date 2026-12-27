@@ -16,6 +16,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 final class Vault {
     private static final String KEY = "jcp-cloud-v1";
     private final AtomicFile state, cloud;
+    final Identity identity = new Identity(); // Memory only. Never serialized.
 
     Vault(Context context) {
         state = new AtomicFile(new File(context.getNoBackupFilesDir(), "state.json"));
@@ -60,6 +61,7 @@ final class Vault {
 
     synchronized void setCloud(JSONObject value) throws Exception {
         if (value == null) {
+            identity.clear();
             cloud.delete();
             return;
         }
@@ -69,6 +71,7 @@ final class Vault {
         out.write(cipher.getIV());
         out.write(cipher.doFinal(value.toString().getBytes(UTF_8)));
         write(cloud, out.toByteArray());
+        identity.clear();
     }
 
     synchronized JSONObject cloud() throws Exception {

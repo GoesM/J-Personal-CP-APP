@@ -11,6 +11,8 @@ from contextlib import contextmanager
 from http import HTTPStatus
 from pathlib import Path
 
+import identity
+import likes
 import memories
 import originals
 import plans
@@ -20,9 +22,10 @@ from memories import Problem
 MAX_BYTES = 4 * 1024 * 1024
 KEEP_REVISIONS = 30
 EMPTY = dict(version=1, profile={}, events=[], activities=[], logs=[], cycles=[])
-BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{43})")
+BEARER = re.compile(r"Bearer ([A-Za-z0-9_-]{43})(?:\.([A-Za-z0-9_-]{43}))?")
 PLAN_FEATURES = ("plans", "stars")
 MEMORY_FEATURES = ("memories", *PLAN_FEATURES)
+LIKE_ROUTES = ("likes", "likeThumb", "likeMedia", "likeOriginal")
 
 
 def encode(value):
@@ -272,14 +275,19 @@ def route(query, method):
     name, _, value = query.partition("=")
     if not query or (name == "features" and value in ("mbti", *MEMORY_FEATURES)):
         return "data", value
-    if name == "original":
+    if name == "identity":
+        if (method == "GET" and value == "1") or (method == "PUT" and value in ("login", "pin", "logout")):
+            return name, value
+    if name == "likes" and value == "1":
+        return name, value
+    if name in ("original", "likeOriginal"):
         media_id, _, index = value.partition("&index=")
         if (memories.UUID.fullmatch(media_id) and re.fullmatch(r"0|[1-9][0-9]?", index)
                 and int(index) * originals.CHUNK < originals.MAX_FILE):
             return name, (media_id, int(index))
         raise Problem(400, "invalid_query")
-    if name in ("media", "thumb") and memories.UUID.fullmatch(value):
-        if name == "thumb" and method == "PUT":
+    if name in ("media", "thumb", "likeMedia", "likeThumb") and memories.UUID.fullmatch(value):
+        if name != "media" and method == "PUT":
             raise Problem(405, "method_not_allowed")
         return name, value
     if name == "audit" and re.fullmatch(r"0|[1-9][0-9]{0,15}", value) and int(value) < 2**53:
@@ -289,7 +297,10 @@ def route(query, method):
 
 
 def check_version(db, name, value, method):
-    if name == "data" and value in PLAN_FEATURES:
+    if name == "identity" or name in LIKE_ROUTES:
+        if memories.schema(db) < 4:
+            raise Problem(426, "migration_required")
+    elif name == "data" and value in PLAN_FEATURES:
         if memories.schema(db) < 3:
             raise Problem(426, "migration_required")
     elif name == "original":
@@ -318,20 +329,26 @@ def dispatch(env):
     if not match:
         raise Problem(401, "unauthorized")
     key = digest(match[1])
+    session = digest(match[2]) if match[2] else None
     with database() as db:
         if method == "GET":
             db.execute("BEGIN")
         authorize(db, key)
         name, value = route(env.get("QUERY_STRING", ""), method)
         check_version(db, name, value, method)
+        if name in LIKE_ROUTES:
+            actor = identity.require_actor(db, key, session)
         if method == "PUT":
             # Don't read untrusted bodies before authentication or hold a
             # database write lock while the network or JSON decoder is busy.
             obj = read_json(env)
             if name == "data":
                 expected, data, document, actor = read_update(obj, value)
-            elif name == "original":
-                part = originals.parse(*value, obj)
+            elif name in ("original", "likeOriginal"):
+                media_id, index = value
+                if name == "likeOriginal":
+                    media_id = likes.upload_key(session, media_id)
+                part = originals.parse(media_id, index, obj)
                 del obj
                 prepared = originals.prepare(db, part)
             elif name == "media":
@@ -340,13 +357,34 @@ def dispatch(env):
             # Recheck for revocation or migration during a slow upload.
             authorize(db, key)
             check_version(db, name, value, method)
+            if name in LIKE_ROUTES:
+                actor = identity.require_actor(db, key, session)
+            elif memories.schema(db) >= 4:
+                if name == "data":
+                    identity.check_writer(db, key, session, actor)
+                elif name == "audit" and isinstance(obj, dict) and obj.get("actor") in memories.ROLES:
+                    identity.check_writer(db, key, session, obj["actor"])
+        if name == "identity":
+            result = identity.status(db, key, session) if method == "GET" else identity.update(
+                db, key, session, value, obj)
+            return 200, result, []
+        if name == "likes":
+            result = likes.handbook(db, actor) if method == "GET" else likes.update(
+                db, actor, session, obj, encode)
+            return 200, result, []
         if name == "audit":
             result = memories.page(db, value) if method == "GET" else memories.personal_event(db, obj)
             return 200, result, []
-        if name == "original":
+        if name in ("original", "likeOriginal"):
             if method == "GET":
-                return 200, originals.download(db, *value), []
+                media_id, index = value
+                if name == "likeOriginal":
+                    media_id = likes.media_key(db, actor, session, media_id)
+                return 200, originals.download(db, media_id, index), []
             return 200, originals.upload(db, part, prepared), []
+        if name in ("likeMedia", "likeThumb"):
+            value = likes.media_key(db, actor, session, value)
+            name = "thumb" if name == "likeThumb" else "media"
         if name in ("media", "thumb"):
             if method == "GET":
                 result = memories.download(db, value, name == "thumb")

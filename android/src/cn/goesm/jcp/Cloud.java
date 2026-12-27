@@ -20,14 +20,15 @@ final class Cloud {
         "(?:jcp1\\.([a-f0-9]{64})\\.)?([A-Za-z0-9_-]{43})");
     private static final Pattern MEDIA_ID = Pattern.compile("[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}");
     private static final Pattern JPEG = Pattern.compile("/9j/[A-Za-z0-9+/]+={0,2}");
-    private final String url, code, token, pin;
+    private final String url, code, authorization, pin;
+    private final Identity identity;
 
-    private Cloud(JSONObject input) throws IOException {
+    private Cloud(JSONObject input, Identity identity) throws IOException {
+        this.identity = identity;
         code = input.optString("code", "").trim();
         Matcher parsed = CODE.matcher(code);
         if (!parsed.matches()) throw new IOException("请完整粘贴服务器生成的设备授权码。");
         pin = parsed.group(1);
-        token = parsed.group(2);
         url = input.optString("url", "").trim().replaceFirst("/+$", "");
         try {
             if (url.length() > 2048 || !URL_PATTERN.matcher(url).matches()
@@ -38,6 +39,7 @@ final class Cloud {
         } catch (IllegalArgumentException invalid) {
             throw new IOException("请填写 HTTPS 服务地址，不能含账号、密码、查询参数或片段。");
         }
+        authorization = identity.authorization(url, code, parsed.group(2));
     }
 
     static Object invoke(Vault vault, String method, JSONObject args) throws Exception {
@@ -46,17 +48,22 @@ final class Cloud {
             return true;
         }
         if ("cloudConnect".equals(method)) {
-            Cloud candidate = new Cloud(args);
+            // Never forward an existing identity when checking another device.
+            Cloud candidate = new Cloud(args, new Identity());
             JSONObject result = candidate.exchange("cloudRead", new JSONObject());
             vault.setCloud(new JSONObject().put("url", candidate.url).put("code", candidate.code));
             return result.put("url", candidate.url);
         }
-        JSONObject stored = vault.cloud();
-        if ("cloudInfo".equals(method)) {
-            return stored == null ? null : new JSONObject().put("url", new Cloud(stored).url);
+        try {
+            JSONObject stored = vault.cloud();
+            if ("cloudInfo".equals(method)) {
+                return stored == null ? null : new JSONObject().put("url", new Cloud(stored, vault.identity).url);
+            }
+            if (stored == null) throw new IOException("UNAUTHORIZED");
+            return new Cloud(stored, vault.identity).exchange(method, args == null ? new JSONObject() : args);
+        } finally {
+            if ("cloudLogout".equals(method)) vault.identity.clear();
         }
-        if (stored == null) throw new IOException("UNAUTHORIZED");
-        return new Cloud(stored).exchange(method, args == null ? new JSONObject() : args);
     }
 
     // The pin is supplied out-of-band in the device code. A pin applies only
@@ -131,8 +138,17 @@ final class Cloud {
             string(source, "sha256"), original);
     }
 
-    private static String originalQuery(String id, long index) {
-        return "original=" + id + "&index=" + index;
+    private boolean likesScope(JSONObject args, String method) throws IOException {
+        if (!args.has("scope")) return false;
+        if (!"likes".equals(args.opt("scope")) || !("cloudOriginalPut".equals(method)
+                || "cloudOriginalSave".equals(method) || "cloudMediaGet".equals(method)))
+            throw new IOException("照片范围无效。");
+        identity.requireSession();
+        return true;
+    }
+
+    private static String originalQuery(String id, long index, boolean like) {
+        return (like ? "likeOriginal=" : "original=") + id + "&index=" + index;
     }
 
     // Read all parts on the cloud queue with one immutable set of credentials.
@@ -140,12 +156,13 @@ final class Cloud {
     static OriginalPhoto downloadOriginal(Vault vault, JSONObject args, File file) throws Exception {
         JSONObject stored = vault.cloud();
         if (stored == null) throw new IOException("UNAUTHORIZED");
-        Cloud client = new Cloud(stored);
+        Cloud client = new Cloud(stored, vault.identity);
+        boolean like = client.likesScope(args, "cloudOriginalSave");
         String id = mediaId(args);
         OriginalPhoto first = null;
         try (FileOutputStream out = new FileOutputStream(file)) {
             for (int index = 0; first == null || index < first.parts; index++) {
-                JSONObject part = client.request("cloudOriginalSave", originalQuery(id, index), null, -1);
+                JSONObject part = client.request("cloudOriginalSave", originalQuery(id, index, like), null, -1);
                 OriginalPhoto photo = metadata(id, part, originalFlag(part));
                 if (first == null) first = photo;
                 else first.checkSame(photo);
@@ -156,13 +173,17 @@ final class Cloud {
         return first;
     }
 
-    private static JSONObject response(String method, JSONObject args, JSONObject result) throws Exception {
+    private JSONObject response(String method, JSONObject args, JSONObject result) throws Exception {
         switch (method) {
+            case "cloudIdentity": case "cloudLogin": case "cloudPin":
+                return identity.accept(method, args, result, url, code);
+            case "cloudLikes": case "cloudLikeWrite":
+                return identity.likesResponse(result, number(result, "revision"));
             case "cloudOriginalPut":
                 if (!Boolean.TRUE.equals(result.opt("ok")) || !(result.opt("complete") instanceof Boolean))
                     throw new JSONException("complete");
                 return new JSONObject().put("ok", true).put("complete", result.get("complete"));
-            case "cloudMediaPut": case "cloudTrack":
+            case "cloudMediaPut": case "cloudTrack": case "cloudLogout":
                 if (!Boolean.TRUE.equals(result.opt("ok"))) throw new JSONException("ok");
                 return new JSONObject().put("ok", true);
             case "cloudMediaGet":
@@ -203,7 +224,33 @@ final class Cloud {
         long rev = -1;
         byte[] body = null;
         String query = "features=stars";
+        boolean like = likesScope(args, method);
         switch (method) {
+            case "cloudIdentity":
+                query = "identity=1";
+                break;
+            case "cloudLogin":
+                query = "identity=login";
+                body = new JSONObject().put("actor", actor(args)).put("pin", Identity.pin(args, "pin"))
+                    .toString().getBytes(UTF_8);
+                break;
+            case "cloudPin":
+                identity.requireSession();
+                String current = Identity.pin(args, "current"), next = Identity.pin(args, "next");
+                if (current.isEmpty() && next.isEmpty()) throw new IOException("身份密码须为 6 位数字。");
+                query = "identity=pin";
+                body = new JSONObject().put("current", current).put("next", next).toString().getBytes(UTF_8);
+                break;
+            case "cloudLogout":
+                query = "identity=logout";
+                body = "{}".getBytes(UTF_8);
+                break;
+            case "cloudLikes": case "cloudLikeWrite":
+                identity.requireSession();
+                query = "likes=1";
+                if ("cloudLikeWrite".equals(method))
+                    body = Identity.likesPayload(args, number(args, "revision")).toString().getBytes(UTF_8);
+                break;
             case "cloudRead":
                 if (args.has("revision")) rev = number(args, "revision");
                 break;
@@ -214,7 +261,9 @@ final class Cloud {
                 break;
             case "cloudMediaGet":
                 if (!(args.opt("thumb") instanceof Boolean)) throw new IOException("照片读取参数无效。");
-                query = (args.getBoolean("thumb") ? "thumb=" : "media=") + mediaId(args);
+                boolean thumbnail = args.getBoolean("thumb");
+                query = (like ? (thumbnail ? "likeThumb=" : "likeMedia=")
+                    : (thumbnail ? "thumb=" : "media=")) + mediaId(args);
                 break;
             case "cloudMediaPut":
                 query = "media=" + mediaId(args);
@@ -230,7 +279,7 @@ final class Cloud {
                 OriginalPhoto photo = metadata(id, args, true);
                 String chunk = string(args, "chunk");
                 photo.decode(index, chunk);
-                query = originalQuery(id, index);
+                query = originalQuery(id, index, like);
                 // Leave validated base64 unescaped, even for an all-0xff part.
                 body = ("{\"chunk\":\"" + chunk + "\",\"size\":" + photo.size +
                     ",\"sha256\":\"" + photo.sha256 + "\",\"name\":" + JSONObject.quote(photo.name) +
@@ -279,13 +328,14 @@ final class Cloud {
         if (body != null && body.length > MAX_WRITE) throw new IOException("数据超过 4 MiB，无法保存。");
         HttpsURLConnection http = (HttpsURLConnection) new URL(url + "/v1/data?" + query).openConnection();
         int status;
+        String problem = "";
         try {
             if (pin != null) http.setSSLSocketFactory(pinnedFactory());
             http.setConnectTimeout(12000);
             http.setReadTimeout(25000);
             http.setInstanceFollowRedirects(false);
             http.setUseCaches(false);
-            http.setRequestProperty("Authorization", "Bearer " + token);
+            http.setRequestProperty("Authorization", authorization);
             http.setRequestProperty("Accept", "application/json");
             http.setRequestProperty("User-Agent", "J-Personal-CP-APP");
             http.setRequestProperty("Cache-Control", "no-store");
@@ -300,13 +350,10 @@ final class Cloud {
             }
             status = http.getResponseCode();
             if (status == 200) return readJson(http.getInputStream(), MAX_READ);
-            // The 1.4 server rejects unknown features before reading the document.
-            // No fallback for malformed responses, write validation errors or conflicts.
-            if (status == 400 && "features=stars".equals(query)) {
+            if (status == 400 || status == 403 || status == 409 || status == 429) {
                 InputStream error = http.getErrorStream();
                 try {
-                    if (error != null && "invalid_query".equals(readJson(error, 1024).opt("error")))
-                        throw new UnsupportedStars();
+                    if (error != null) problem = readJson(error, 1024).optString("error", "");
                 } catch (IOException | JSONException ignored) { /* Keep the original status. */ }
             }
         } catch (SSLException | GeneralSecurityException e) {
@@ -319,7 +366,21 @@ final class Cloud {
             http.disconnect();
         }
         if (status == 304 && rev >= 0) return null;
-        if (status == 401 || status == 403) throw new IOException("UNAUTHORIZED");
+        if (status == 401) {
+            identity.clear();
+            throw new IOException("UNAUTHORIZED");
+        }
+        if (status == 403) {
+            if ("identity_required".equals(problem)) identity.clear();
+            throw new IOException(Identity.denied(problem));
+        }
+        if (status == 429 && "pin_limited".equals(problem)) throw new IOException("PIN_LIMITED");
+        if (status == 409 && "category_in_use".equals(problem)) throw new IOException("CATEGORY_IN_USE");
+        // Legacy feature fallback is strictly limited to regular shared records.
+        if (status == 400 && "invalid_query".equals(problem)) {
+            if ("features=stars".equals(query)) throw new UnsupportedStars();
+            if ("cloudIdentity".equals(method)) throw new IOException("IDENTITY_UNSUPPORTED");
+        }
         if (status == 404 && ("cloudMediaGet".equals(method) || "cloudOriginalSave".equals(method)))
             throw new IOException("云端未找到这张照片。");
         if (status == 409) throw new IOException("CONFLICT");
