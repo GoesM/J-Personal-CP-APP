@@ -4,6 +4,10 @@
 
 [GitHub Releases](https://github.com/GoesM/J-Personal-CP-APP/releases) · [部署后端](server/README.md) · [更新记录](docs/CHANGELOG.md) · [安装与校验](release/README.md)
 
+**v1.6.1 · Windows 更新修复**　检查更新和下载时会重新读取系统代理配置。GitHub 版本接口限流或不可用时，Windows 版自动从本仓库最新正式版的 SHA256SUMS.txt 读取版本和校验值。备用检查可能没有更新说明和包大小，下载后仍会校验 ZIP。
+
+切换代理后可直接点「重试」。两条路径都失败时，请根据提示检查代理节点或等待限流解除，也可以点「打开发布页」，用浏览器下载以 `-win-x64.zip` 结尾的文件。使用 v1.6.0 或更早版本时，如无法检查更新，请先从 [GitHub Releases](https://github.com/GoesM/J-Personal-CP-APP/releases/latest) 手动下载新版。请从系统托盘退出旧版，再将整个 ZIP 解压到新目录运行。
+
 **v1.6.0 · 喜好手册和身份密码**　把两个人的饮食、穿搭、爱好、尺码和注意事项分开记。可附一张原图，也可以把准备中的惊喜设为仅自己可见。
 
 ## 升级到 v1.6.0

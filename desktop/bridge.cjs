@@ -8,7 +8,7 @@ const { isIP } = require('node:net');
 const { createHash, randomUUID } = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
 
-const source = 'GoesM/J-Personal-CP-APP';
+const { latest, request, assetBase, connectionError } = require('./updates.cjs');
 const maxPackage = 512 * 1024 * 1024;
 const maxWrite = 4 * 1024 * 1024;
 const maxRead = 5 * 1024 * 1024;
@@ -566,30 +566,6 @@ function cloudClient(store, downloads) {
   };
 }
 
-async function releaseInfo(fetch) {
-  try {
-    const response = await fetch('https://api.github.com/repos/' + source + '/releases/latest', {
-      headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'J-Personal-CP-APP' },
-      cache: 'no-store',
-      credentials: 'omit',
-      redirect: 'error',
-      signal: AbortSignal.timeout(45000),
-    });
-    const data = await response.json().catch(() => null);
-    if (response.ok && data === null) throw Error();
-    return { status: response.status, data };
-  } catch {
-    throw Error('无法连接 GitHub，请检查网络或代理设置后重试。');
-  }
-}
-
-async function latest(fetch) {
-  const { status, data } = await releaseInfo(fetch);
-  if (status === 404) throw Error('暂未找到正式发布版本。');
-  if (status !== 200 || data.draft || data.prerelease) throw Error('暂时无法获取正式版信息，请稍后再试。');
-  return data;
-}
-
 // COPYFILE_EXCL also protects against a same-name file created by another
 // process after we chose a candidate. Never check-then-overwrite.
 async function copyNew(temp, directory, name) {
@@ -616,41 +592,42 @@ async function download(fetch, directory, { version, sha256 }) {
     throw Error('版本号或 SHA-256 校验值无效，请重新检查更新。');
   }
   const name = 'J-Personal-CP-' + version + '-win-x64.zip';
-  const url = 'https://github.com/' + source + '/releases/download/v' + version + '/' + name;
+  const url = assetBase + 'v' + version + '/' + name;
   const temp = path.join(directory, '.' + randomUUID() + '.part');
   const hash = createHash('sha256');
+  // Large archives can take more than ten minutes on a slow proxy. Only
+  // abort a stalled transfer, and also stop a stream waiting on its next read.
+  const controller = new AbortController();
+  const idle = setTimeout(() => controller.abort(), 90000).unref();
   try {
-    const response = await fetch(url, {
-      credentials: 'omit',
-      cache: 'no-store',
-      signal: AbortSignal.timeout(600000),
-    });
-    const final = new URL(response.url || url);
-    if (
-      !response.ok ||
-      final.protocol !== 'https:' ||
-      !['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'].includes(
-        final.hostname,
-      )
-    ) {
-      throw Error('无法获取安装包，请重新检查更新。');
-    }
     let size = 0;
-    await pipeline(
-      response.body,
-      async function* (input) {
-        for await (const chunk of input) {
-          size += chunk.length;
-          if (size > maxPackage) throw Error('安装包大小异常，已取消下载。');
-          hash.update(chunk);
-          yield chunk;
-        }
-      },
-      fs.createWriteStream(temp, { flags: 'wx' }),
-    );
+    try {
+      const response = await request(fetch, url, { signal: controller.signal });
+      await pipeline(
+        response.body,
+        async function* (input) {
+          for await (const chunk of input) {
+            size += chunk.length;
+            if (size > maxPackage) throw new RangeError('安装包大小异常，已取消下载。');
+            idle.refresh();
+            hash.update(chunk);
+            yield chunk;
+          }
+        },
+        fs.createWriteStream(temp, { flags: 'wx' }),
+        { signal: controller.signal },
+      );
+    } catch (error) {
+      if (size > maxPackage) throw Error('安装包大小异常，已取消下载。');
+      if (error.code === 'ENOSPC') throw Error('下载目录所在磁盘空间不足。');
+      if (['EACCES', 'EPERM', 'ENOENT', 'EEXIST'].includes(error.code))
+        throw Error('无法写入下载目录，请检查文件权限。');
+      throw connectionError(error);
+    }
     if (!size || hash.digest('hex') !== sha256.toLowerCase()) throw Error('安装包校验失败，请重新下载。');
     return await copyNew(temp, directory, name);
   } finally {
+    clearTimeout(idle);
     await fs.promises.rm(temp, { force: true });
   }
 }

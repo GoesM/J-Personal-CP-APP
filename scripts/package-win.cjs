@@ -82,6 +82,7 @@ for (const file of [
   'desktop/main.cjs',
   'desktop/preload.cjs',
   'desktop/bridge.cjs',
+  'desktop/updates.cjs',
   'desktop/couple-icon.cjs',
   'assets/icon.ico',
   'dist/index.html',

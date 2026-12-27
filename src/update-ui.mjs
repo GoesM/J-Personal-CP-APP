@@ -29,6 +29,35 @@ export function createUpdater({ dialog, call, toast, platform, installed }) {
     return dialog.firstElementChild;
   }
   const current = `当前版本 v${installed} · ${device}`;
+  function failure(title, error, retry) {
+    const manual = android
+      ? ''
+      : `<div class="update-file">${icon('Info', 18)}<div><b>也可以用浏览器下载</b>
+        <small>在 GitHub 的 Assets 中选择以 <code>-win-x64.zip</code> 结尾的文件。</small>
+        <div class="error" role="alert"></div></div></div>`;
+    panel(
+      title,
+      current,
+      '<p>' + esc(error.message).replaceAll('\n', '<br>') + '</p>' + manual,
+      (android ? '' : btn('open-releases', '打开发布页', null, 'soft')) + button('重试', 'RefreshCw', retry),
+      'RefreshCw',
+    );
+  }
+  async function openReleases() {
+    const active = present();
+    const open = active && active.querySelector('[data-action="open-releases"]');
+    if (android || !open || open.disabled) return;
+    const error = active.querySelector('.error');
+    error.textContent = '';
+    open.disabled = true;
+    try {
+      await call('openReleases');
+    } catch {
+      error.textContent = '无法打开发布页，请检查 Windows 默认浏览器设置。';
+    } finally {
+      open.disabled = false;
+    }
+  }
   function progress() {
     panel(
       '正在准备 v' + info.version,
@@ -84,14 +113,7 @@ export function createUpdater({ dialog, call, toast, platform, installed }) {
           button('下载 v' + info.version, 'Download', 'download'),
       );
     } catch (error) {
-      if (token.isConnected && dialog.open)
-        panel(
-          '暂时无法检查更新',
-          current,
-          '<p>' + esc(error.message) + '</p>',
-          button('重试', 'RefreshCw', 'updates'),
-          'RefreshCw',
-        );
+      if (token.isConnected && dialog.open) failure('暂时无法检查更新', error, 'updates');
     }
   }
   async function download() {
@@ -121,18 +143,11 @@ export function createUpdater({ dialog, call, toast, platform, installed }) {
         else toast('校验通过，请解压后打开新版本。');
       }
     } catch (error) {
-      if (present())
-        panel(
-          '未能准备 v' + version,
-          current,
-          '<p>' + esc(error.message) + '</p>',
-          button('重试', 'RefreshCw', 'download'),
-          'RefreshCw',
-        );
+      if (present()) failure('未能准备 v' + version, error, 'download');
       else toast(error.message);
     } finally {
       downloading = false;
     }
   }
-  return { check, download };
+  return { check, download, openReleases };
 }

@@ -749,6 +749,40 @@ test('Windows 下载严格校验地址与哈希，不覆盖已有文件，失败
   assert.equal(fs.readdirSync(dir).length, 2);
 });
 
+test('Windows 下载持续收到数据时重置空闲计时，连接停滞时中止并清理临时文件', async (t) => {
+  const dir = temporary(t);
+  const bytes = Buffer.from('ZIP');
+  const meta = { version: '1.6.1', sha256: createHash('sha256').update(bytes).digest('hex') };
+  let expire;
+  const refreshed = Promise.withResolvers();
+  const setRealTimeout = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    if (ms !== 90000) return setRealTimeout(fn, ms, ...args);
+    expire = fn;
+    const timer = setRealTimeout(fn, ms, ...args);
+    const refresh = timer.refresh.bind(timer);
+    timer.refresh = () => {
+      refreshed.resolve();
+      return refresh();
+    };
+    return timer;
+  });
+  const mock = async (url, { signal }) =>
+    new Response(
+      new ReadableStream({
+        start(stream) {
+          stream.enqueue(bytes);
+          signal.addEventListener('abort', () => stream.error(signal.reason), { once: true });
+        },
+      }),
+    );
+  const task = download(mock, dir, meta);
+  await refreshed.promise;
+  expire();
+  await assert.rejects(task, /超时/);
+  assert.deepEqual(fs.readdirSync(dir), []);
+});
+
 test('Windows 每日只提醒一次，休眠错过提醒后可补发，同日合并通知', () => {
   const settings = {
     enabled: true,

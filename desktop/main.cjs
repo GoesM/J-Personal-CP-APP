@@ -1,10 +1,11 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, Menu, net, safeStorage, shell, Tray } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, session, safeStorage, shell, Tray } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { vault, cloudClient, latest, download, dueReminder } = require('./bridge.cjs');
+const { releasePage, updateNetwork } = require('./updates.cjs');
 const { createCoupleIcon } = require('./couple-icon.cjs');
 
 const root = path.resolve(__dirname, '..');
@@ -68,9 +69,11 @@ function notify() {
   store.write('last-notification', lastDay);
 }
 
-function fetch(url, options) {
+let updates;
+function withUpdates(job) {
   if (testing) throw Error('测试时已禁用网络。');
-  return net.fetch(url, options);
+  updates ??= updateNetwork(session.fromPartition('github-updates', { cache: false }));
+  return updates(job);
 }
 
 async function invoke(method, args) {
@@ -113,12 +116,16 @@ async function invoke(method, args) {
     case 'cloudInfo':
       return cloud(method, args);
     case 'latest':
-      return latest(fetch);
+      return withUpdates(latest);
+    case 'openReleases':
+      if (testing) throw Error('测试时已禁用外部浏览器。');
+      await shell.openExternal(releasePage);
+      return true;
     case 'download':
       if (downloading) throw Error('安装包正在下载。');
       downloading = true;
       try {
-        const file = await download(fetch, app.getPath('downloads'), args);
+        const file = await withUpdates((fetch) => download(fetch, app.getPath('downloads'), args));
         shell.showItemInFolder(file);
         return file;
       } finally {

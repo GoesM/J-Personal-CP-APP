@@ -1293,6 +1293,8 @@ async function action(a, id, button) {
       return space();
     case 'updates':
       return updater.check();
+    case 'open-releases':
+      return updater.openReleases();
     case 'download':
       return updater.download();
   }

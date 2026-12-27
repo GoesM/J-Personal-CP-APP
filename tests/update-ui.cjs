@@ -43,8 +43,14 @@ module.exports = async function updateScreens({ win, js, shot, click }) {
     await js(`(async()=>{
       ${bundle}
       const dialog=${dialog};
-      const mock={downloads:[],toast:'',result:{filename:'J-Personal-CP-1.4.0-android (1).apk',installerOpened:true}};
+      const mock={opens:0,downloads:[],toast:'',result:{filename:'J-Personal-CP-1.4.0-android (1).apk',installerOpened:true}};
       const call=async (method,args)=>{
+        if(method==='openReleases' && args===undefined){
+          mock.opens++;
+          if(mock.noBrowser)throw Error('browser unavailable');
+          return;
+        }
+        if(method==='latest' && mock.unreachable)throw Error('系统代理连接失败，请检查代理后重试。<img>\\ngithub.com · 系统配置了代理');
         if(method==='latest')return ${JSON.stringify(release)};
         if(method!=='download')throw Error('unexpected call');
         mock.downloads.push(args);
@@ -101,16 +107,45 @@ module.exports = async function updateScreens({ win, js, shot, click }) {
   assert.match(await contents(), /未能打开安装器/);
   await js('window.__fixture.fail=true;window.__fixture.ui.download()');
   assert.match(await contents(), /校验失败/);
+  assert.doesNotMatch(await contents(), /打开发布页/);
+  await js('window.__fixture.unreachable=true;window.__fixture.ui.check()');
+  assert.doesNotMatch(await contents(), /打开发布页/);
+  await js('window.__fixture.ui.openReleases()');
+  assert.equal(await js('window.__fixture.opens'), 0);
   await click('close');
   win.setContentSize(1280, 838);
   await setup('windows', '1.4.0', '1.4.1', notes);
   await shot('update-windows');
   await layout();
   assert.match(await contents(), /下载 v1\.4\.1/);
+  const actions = () =>
+    js("Array.from(document.querySelectorAll('.update-actions button'),b=>b.dataset.action)");
+  await js('window.__fixture.unreachable=true;window.__fixture.ui.check()');
+  assert.match(await contents(), /系统代理连接失败/);
+  assert.match(await contents(), /github\.com · 系统配置了代理/);
+  assert.equal(await js("!!document.querySelector('.update-content img')"), false);
+  assert.deepEqual(await actions(), ['open-releases', 'updates']);
+  assert.match(await contents(), /-win-x64\.zip/);
+  await layout();
+  await js('window.__fixture.noBrowser=true;window.__fixture.ui.openReleases()');
+  assert.match(await contents(), /默认浏览器/);
+  await js('window.__fixture.noBrowser=false;window.__fixture.ui.openReleases()');
+  assert.doesNotMatch(await contents(), /默认浏览器/);
+  assert.equal(await js('window.__fixture.opens'), 2);
+  await js('window.__fixture.unreachable=false;window.__fixture.ui.check()');
+  await js('window.__fixture.fail=true;window.__fixture.ui.download()');
+  assert.match(await contents(), /校验失败/);
+  assert.deepEqual(await actions(), ['open-releases', 'download']);
+  await shot('update-windows-failed');
+  await layout();
+  await js('window.__fixture.ui.openReleases()');
+  assert.equal(await js('window.__fixture.opens'), 3);
+  await js('window.__fixture.fail=false');
   await js(
     "window.__fixture.result='C:/Downloads/J-Personal-CP-1.4.1-win-x64.zip';window.__fixture.ui.download()",
   );
   assert.match(await contents(), /1\.4\.1-win-x64\.zip/);
+  assert.deepEqual(await actions(), ['close']);
   await click('close');
   win.setContentSize(392, 844);
   await setup('android', '1.4.1', '1.4.1', notes);
