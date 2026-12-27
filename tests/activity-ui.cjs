@@ -129,6 +129,105 @@ module.exports = async function activityScreens({
   }
 
   await checkView('cards');
+  const tabLabels = await js(
+    "Array.from(document.querySelectorAll('[data-action=activity-tab]'), b=>b.textContent.replace(/[\\d\\s]/g,''))",
+  );
+  assert.deepEqual(tabLabels, ['活动类型', '待完成的计划', '打卡记录']);
+
+  // Use the seed data rather than the UI's sorting helper as the reference.
+  const metrics = activities.map((activity) => ({
+    ...activity,
+    count: logs.filter((log) => log.activityId === activity.id).length,
+    pending: plans.filter((plan) => plan.activityId === activity.id && !plan.logId).length,
+  }));
+  async function expectOrder(key, ascending = key === 'name', untried = false) {
+    const expected = metrics.filter((item) => !untried || !item.count);
+    expected.sort((a, b) => {
+      const names = a.title.localeCompare(b.title, 'zh-CN', { numeric: true });
+      const compare = key === 'name' ? names : a[key] - b[key];
+      return (ascending ? compare : -compare) || names;
+    });
+    assert.deepEqual(
+      await ids('.activity-main[data-action=detail]'),
+      expected.map((item) => item.id),
+      key + (ascending ? ' ascending' : ' descending'),
+    );
+  }
+  async function chooseOrder(key, screenshot) {
+    await click('activity-order');
+    assert.deepEqual((await ids('dialog[open] [data-action=choose-order]')).sort(), [
+      'count',
+      'name',
+      'pending',
+      'score',
+    ]);
+    if (screenshot) await capture(screenshot);
+    await click('choose-order', key);
+    await until("!document.querySelector('dialog[open]')");
+    await expectOrder(key);
+  }
+  async function checkTools() {
+    assert.ok(
+      await js('document.documentElement.scrollWidth <= innerWidth + 1'),
+      'activity page overflows the viewport',
+    );
+    assert.ok(
+      await js(`['activity-order','reverse-order','filter','draw','activity-view','activity-tab'].every(action => {
+        const buttons = [...document.querySelectorAll('#root [data-action='+action+']')];
+        return buttons.length && buttons.every(button => {
+          const box = button.getBoundingClientRect();
+          return box.width>0 && box.height>0 && box.left>=-1 && box.right<=innerWidth+1;
+        });
+      })`),
+      'activity toolbar controls should fit',
+    );
+  }
+  await click('reverse-order');
+  await expectOrder('score', true);
+  await chooseOrder('count');
+  await click('reverse-order');
+  await expectOrder('count', true);
+  await chooseOrder('pending');
+  await capture('pending');
+  await click('activity-view', 'compact');
+  await expectOrder('pending');
+  win.setContentSize(320, 640);
+  await capture('pending-tiny');
+  await checkTools();
+  await click('filter', '1');
+  await expectOrder('pending', false, true);
+  await click('filter', '0');
+  await click('reverse-order');
+  await expectOrder('pending', true);
+  await until("window.cp.invoke('load').then(s=>s.activityOrder==='pending' && s.activityAscending===true)");
+  await openList();
+  await visible('.compact-list');
+  await expectOrder('pending', true);
+  await click('activity-tab', '1');
+  assert.deepEqual(
+    await ids('.plan-info'),
+    plans
+      .slice()
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((plan) => plan.id),
+  );
+  await click('activity-tab', '2');
+  assert.equal((await ids('.plan-info')).length, logs.length);
+  await click('check-in');
+  assert.deepEqual(await ids('dialog [data-action=direct-log]'), []);
+  await click('choose-parent', 'film');
+  assert.equal(await field('activityId'), 'film');
+  await click('close');
+  await click('activity-tab', '0');
+  await expectOrder('pending', true);
+  win.setContentSize(392, 844);
+  await chooseOrder('name', 'sort-mobile');
+  await click('reverse-order');
+  await expectOrder('name', false);
+  await click('activity-view', 'cards');
+  await expectOrder('name', false);
+  await chooseOrder('score');
+  win.setContentSize(1280, 838);
   await click('activity-view', 'compact');
   await checkView('compact');
   await click('filter', '1');
@@ -156,6 +255,7 @@ module.exports = async function activityScreens({
   ]) {
     win.setContentSize(width, height);
     await capture('compact' + suffix);
+    await checkTools();
     const visibleRows = await js(`Array.from(document.querySelectorAll('.compact-row')).filter(row => {
       const box = row.getBoundingClientRect();
       return box.height > 0 && box.top >= 0 && box.bottom <= innerHeight;
@@ -163,6 +263,7 @@ module.exports = async function activityScreens({
     assert.ok(visibleRows >= 4, width + 'px compact view only fits ' + visibleRows + ' rows');
     await click('activity-view', 'cards');
     await capture('cards' + suffix);
+    await checkTools();
     assert.ok(
       await js(`(() => {
       const date=document.querySelector('header time');

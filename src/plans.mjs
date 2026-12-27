@@ -21,9 +21,56 @@ function counter(count) {
   return `<span class="outing-count" style="--tint:${tint}%">一起 ${count} 次</span>`;
 }
 
-function compactRow(a) {
+const orderOptions = {
+  score: ['喜爱程度', 'Star', '按两人共同打的星数', '高', '低'],
+  count: ['打卡次数', 'CircleCheck', '按一起做过的次数，直接记录也计入', '多', '少'],
+  pending: ['待完成计划数', 'CalendarDays', '包括已到期但还没打卡的计划', '多', '少'],
+  name: ['活动名称', 'ALargeSmall', '中文按拼音，数字按大小', '后', '前'],
+};
+
+export function activityOrder(value) {
+  return typeof value === 'string' && Object.hasOwn(orderOptions, value) ? value : 'score';
+}
+function direction(key, ascending) {
+  const [, , , high, low] = orderOptions[key];
+  return ascending ? '从' + low + '到' + high : '从' + high + '到' + low;
+}
+export function orderChoices(ui) {
+  return (
+    '<div class="order-choices">' +
+    Object.entries(orderOptions)
+      .map(([key, [label, symbol, note]]) => {
+        const selected = key === ui.activityOrder;
+        return `<button ${act('choose-order', key)} aria-pressed="${selected}">
+      <span class="order-symbol">${icon(symbol, 20)}</span>
+      <span class="fill"><b>${label}</b><small>${note}</small></span>${selected ? icon('Check', 20) : ''}
+    </button>`;
+      })
+      .join('') +
+    '</div>'
+  );
+}
+function orderSwitch(ui) {
+  const key = activityOrder(ui.activityOrder);
+  const [label] = orderOptions[key];
+  const directionText = direction(key, ui.activityAscending);
+  const reverse = '切换为' + direction(key, !ui.activityAscending);
+  const current = label + '，' + directionText;
+  return `<div class="order-switch" role="group" aria-label="活动排序">
+    <button ${act('activity-order')} aria-haspopup="dialog" aria-label="排序方式，${current}" title="${current}">${key === 'pending' ? '待完成数' : label}${icon('ChevronDown', 15)}</button>
+    <button ${act('reverse-order')} aria-label="当前${directionText}，${reverse}" title="${reverse}">${icon(ui.activityAscending ? 'ArrowUp' : 'ArrowDown', 17)}</button>
+  </div>`;
+}
+
+function compactRow(a, order) {
+  const metric =
+    order === 'pending'
+      ? `<small class="pending-metric">待完成 ${a.pendingCount} 项</small>`
+      : order === 'score'
+        ? `<small class="score-metric" aria-label="${a.score} 星">${icon('Star', 12)}${a.score.toFixed(1)}</small>`
+        : '';
   return `<div class="compact-row">
-    <button class="activity-main" ${act('detail', a.id)}>${outingArt(a.title)}<b>${esc(a.title)}</b>${counter(a.count)}</button>
+    <button class="activity-main" ${act('detail', a.id)}>${outingArt(a.title)}<span class="compact-name"><b>${esc(a.title)}</b>${metric}</span>${counter(a.count)}</button>
     ${ib('add-log', '记一次', 'NotebookPen', a.id)}${ib('plan-once', '计划一次', 'CalendarPlus', a.id)}
   </div>`;
 }
@@ -33,26 +80,30 @@ function compactRow(a) {
 function cardContext(pending, finished, today) {
   const context = new Map();
   function entry(id) {
-    if (!context.has(id)) context.set(id, { pendingCount: 0 });
+    if (!context.has(id)) context.set(id, {});
     return context.get(id);
   }
   for (const p of pending) {
     const item = entry(p.activityId);
-    item.pendingCount++;
     if (!item.plan || item.plan.date < today) item.plan = p;
   }
   for (const { log } of finished) entry(log.activityId).last ??= log;
   return context;
 }
-function activityCard(a, today, { plan, last, pendingCount } = {}) {
+function activityCard(a, today, order, { plan, last } = {}) {
+  const pendingCount = a.pendingCount;
   const note = a.notes || plan?.notes || last?.diary;
   const withCompany = a.companions || '我们俩';
   const date = plan?.date || last?.date || '';
   const label = plan ? (date < today ? '到期' : '下次') : '上次';
-  const when = date === today ? (plan ? '今天有约' : '今天已记录') : `${label} ${dateLabel(date, today)}`;
-  const schedule = date
-    ? `<span class="outing-when ${plan ? 'scheduled' : ''}">${icon(plan ? 'CalendarDays' : 'History', 15)}${esc(when)}${pendingCount > 1 ? ` · 另 ${pendingCount - 1} 次` : ''}</span>`
-    : '';
+  const cardDate = date && year(date) !== year(today) ? date.replaceAll('-', '/') : showDate(date);
+  const when = date === today ? (plan ? '今天有约' : '今天已记录') : `${label} ${cardDate}`;
+  const schedule =
+    order === 'pending'
+      ? `<span class="outing-when ${plan ? 'scheduled' : ''}">${icon('CalendarDays', 15)}待完成 ${pendingCount} 项${plan ? ' · ' + esc(when) : ''}</span>`
+      : date
+        ? `<span class="outing-when ${plan ? 'scheduled' : ''}">${icon(plan ? 'CalendarDays' : 'History', 15)}${esc(when)}${pendingCount > 1 ? ` · 另 ${pendingCount - 1} 次` : ''}</span>`
+        : '';
   return `<article class="activity">
     <div class="outing-head">
       ${outingArt(a.title)}
@@ -112,23 +163,23 @@ function outingRow(data, { plan, log }, today) {
 
 export function activities(state, ui) {
   const data = state.data,
-    all = sortedActivities(data);
+    all = sortedActivities(data, ui.activityOrder, ui.activityAscending);
   const pending = data.plans.filter((p) => !p.logId).sort(byDate);
   const finished = completedOutings(data);
-  const tabs = ['活动类型', '待实现', '已实现']
+  const tabs = ['活动类型', '待完成的计划', '打卡记录']
     .map(
       (label, i) =>
         `<button ${act('activity-tab', i)} aria-pressed="${ui.tab === i}" class="${ui.tab === i ? 'active' : ''}">${label}<small>${[all, pending, finished][i].length}</small></button>`,
     )
     .join('');
-  const header = `<div class="tabs plan-tabs">${tabs}</div>`;
+  const header = `<div class="tabs plan-tabs" role="group" aria-label="约会清单栏目">${tabs}</div>`;
   if (ui.tab) {
     const list = ui.tab === 1 ? pending.map((plan) => ({ plan })) : finished;
     return (
       header +
       `<div class="card plan-list">${
         list.map((entry) => outingRow(data, entry, ui.today)).join('') ||
-        `<div class="empty">${icon('CalendarHeart', 34)}<h3>${ui.tab === 1 ? '还没有待实现的计划' : '还没有约会记录'}</h3><p>${ui.tab === 1 ? '挑一个喜欢的活动，约好下一次见面。' : '直接「记一次」或完成一条计划，都能在这里看到。'}</p>${btn('activity-tab', '查看活动类型', 'Heart', 'soft', 0)}</div>`
+        `<div class="empty">${icon('CalendarHeart', 34)}<h3>${ui.tab === 1 ? '暂无待完成的计划' : '还没有打卡记录'}</h3><p>${ui.tab === 1 ? '挑一个喜欢的活动，约好下一次见面。' : '直接「记一次」或完成一条计划，都能在这里看到。'}</p>${btn('activity-tab', '查看活动类型', 'Heart', 'soft', 0)}</div>`
       }</div>`
     );
   }
@@ -141,9 +192,9 @@ export function activities(state, ui) {
   const compact = ui.activityView === 'compact';
   const context = !compact && cardContext(pending, finished, ui.today);
   const tools = `<div class="activity-tools">
-    <span class="order-caption">按兴趣值从高到低</span>
-    <button ${act('filter', ui.filter ? 0 : 1)} aria-pressed="${!!ui.filter}">${icon('ListFilter', 17)}${ui.filter ? '显示全部' : '只看没试过'}</button>
-    <button ${act('draw')} ${!list.length ? 'disabled' : ''}>${icon('Dices', 17)}随机选</button>
+    ${orderSwitch(ui)}
+    <button ${act('filter', ui.filter ? 0 : 1)} aria-label="${ui.filter ? '显示全部' : '只看没试过'}" title="${ui.filter ? '显示全部' : '只看没试过'}" aria-pressed="${!!ui.filter}">${icon('ListFilter', 17)}<span>${ui.filter ? '显示全部' : '<span>只看</span>没试过'}</span></button>
+    <button ${act('draw')} aria-label="随机选" title="随机选" ${!list.length ? 'disabled' : ''}>${icon('Dices', 18)}<span>随机选</span></button>
     ${viewSwitch(compact ? 'compact' : 'cards')}
   </div>`;
   const toolbar = `<div class="outing-bar">${header}${tools}</div>`;
@@ -152,10 +203,13 @@ export function activities(state, ui) {
       toolbar +
       `<section class="card empty"><h3>都已经尝试过了</h3>${btn('filter', '显示全部', null, 'soft', 0)}</section>`
     );
-  if (compact) return toolbar + `<div class="compact-list">${list.map(compactRow).join('')}</div>`;
+  if (compact)
+    return (
+      toolbar + `<div class="compact-list">${list.map((a) => compactRow(a, ui.activityOrder)).join('')}</div>`
+    );
   return (
     toolbar +
-    `<div class="activity-grid">${list.map((a) => activityCard(a, ui.today, context.get(a.id))).join('')}</div>`
+    `<div class="activity-grid">${list.map((a) => activityCard(a, ui.today, ui.activityOrder, context.get(a.id))).join('')}</div>`
   );
 }
 
@@ -173,9 +227,9 @@ export function planChoices(data, activityId, logId, selected) {
 export function planDescription(data, id, logId) {
   const selected = id && data.plans.find((p) => p.id === id);
   const linked = logId && data.plans.find((p) => p.logId === logId);
-  const warning = linked && linked.id !== id ? '保存后，原计划将回到「待实现」。' : '';
+  const warning = linked && linked.id !== id ? '保存后，原计划将回到「待完成的计划」。' : '';
   if (!selected) return warning;
-  const status = selected.logId ? '这次计划已实现。' : '保存日记后会将这次计划标为已实现。';
+  const status = selected.logId ? '这次计划已完成。' : '保存日记后会将这次计划标为已完成。';
   return [status, warning, selected.notes].filter(Boolean).join('\n');
 }
 
@@ -185,7 +239,7 @@ export function syncPlanLink(data, log, chosen) {
   if (!chosen) return;
   const plan = data.plans.find((p) => p.id === chosen);
   if (!plan || plan.activityId !== log.activityId) throw Error('请重新选择该活动的计划。');
-  if (plan.logId && plan.logId !== log.id) throw Error('这个计划已经实现，请打开已有日记。');
+  if (plan.logId && plan.logId !== log.id) throw Error('这个计划已经完成，请打开已有日记。');
   plan.logId = log.id;
 }
 
@@ -195,5 +249,5 @@ export function planDetail(data, p) {
     <h2>${esc(activityTitle(data, p.activityId))}</h2>
     <p>${esc(p.companions || '只有我们俩')}</p>
     ${p.notes ? `<div class="diary">${esc(p.notes)}</div>` : ''}</div>
-    ${log ? row('read-diary', log.id, 'CircleCheck', 'mint', '已实现 · ' + (log.date ? showDate(log.date, true) : '日期未填'), log.diary || '查看这次记录') : ''}`;
+    ${log ? row('read-diary', log.id, 'CircleCheck', 'mint', '已完成 · ' + (log.date ? showDate(log.date, true) : '日期未填'), log.diary || '查看这次记录') : ''}`;
 }

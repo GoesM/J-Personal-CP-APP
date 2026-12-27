@@ -118,8 +118,6 @@ header > div,
 .pair,
 .story > span,
 .shortcuts button,
-.legend,
-.legend span,
 .day-actions,
 .tabs,
 .tabs button,
@@ -392,22 +390,18 @@ header .ib {
 .blue {
   --bg: #e4f2ff;
   --fg: #217ce2;
-  --dot: #4496f4;
 }
 .violet {
   --bg: #f1edff;
   --fg: #8263da;
-  --dot: #9675e6;
 }
 .mint {
   --bg: #dcf7f4;
   --fg: #139c93;
-  --dot: #21bbaa;
 }
 .rose {
   --bg: #ffebf2;
   --fg: #dc5681;
-  --dot: #fb8caa;
 }
 .badge {
   width: 40px;
@@ -506,112 +500,6 @@ header .ib {
 .day-actions {
   flex-wrap: wrap;
   margin-top: 12px;
-}
-.grid {
-  margin: 13px 0;
-  display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  gap: 4px;
-}
-.grid > div {
-  text-align: center;
-  padding: 6px 0;
-  color: var(--muted);
-  font-size: 13px;
-}
-.cell {
-  position: relative;
-  height: 70px;
-  padding: 5px 0;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 2px;
-  border-radius: 13px;
-  font-size: 15px;
-  font-weight: 550;
-  font-variant-numeric: tabular-nums;
-}
-.mini .cell {
-  height: 41px;
-  padding: 0;
-}
-.cell > span {
-  border: 1px solid transparent;
-  display: grid;
-  place-items: center;
-  min-width: 30px;
-  height: 30px;
-  border-radius: 50%;
-}
-.cell.muted {
-  color: #96aabe;
-}
-.cell small {
-  font-size: 11px;
-  white-space: nowrap;
-  max-width: 98%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: #7752c6;
-}
-.recorded > span,
-.predicted > span {
-  background: #ffe0eb;
-  color: #ae385e;
-}
-.predicted > span {
-  background: #fff5f7;
-  border: 1px dashed #e36a94;
-}
-.today > span {
-  box-shadow: 0 0 0 2px #478fef;
-}
-.selected > span {
-  background: #277fe9;
-  color: white;
-  box-shadow: 0 3px 10px #2478df33;
-}
-.selected.recorded,
-.selected.predicted {
-  background: #ffeaf1;
-}
-.cell i {
-  display: flex;
-  gap: 3px;
-  justify-content: center;
-  position: absolute;
-  bottom: 3px;
-}
-.dot {
-  display: inline-block;
-  background: var(--dot);
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-}
-.cell .dot {
-  height: 5px;
-  width: 5px;
-}
-.hollow {
-  background: transparent;
-  border: 1.5px dashed #d34674;
-  width: 10px;
-  height: 10px;
-}
-.legend {
-  justify-content: center;
-  gap: 16px;
-  flex-wrap: wrap;
-  padding: 14px 0 0;
-  border-top: 1px solid #e7f0f9;
-}
-.legend span {
-  font-size: 12px;
-  gap: 5px;
-  color: #55708a;
 }
 .day-actions {
   display: grid;
@@ -910,14 +798,8 @@ body:has(dialog[open]) {
   .stack {
     gap: 12px;
   }
-  .legend {
-    gap: 9px;
-  }
   .hero img {
     right: -8%;
-  }
-  .cell {
-    height: 58px;
   }
   .hero:after {
     background: linear-gradient(98deg, #d8f3ff 0%, #d6f1ffde 28%, transparent 62%);
@@ -1035,9 +917,6 @@ body:has(dialog[open]) {
     padding: 7px 15px;
     font-size: 13px;
   }
-  .legend {
-    gap: 13px;
-  }
   #notice {
     bottom: 98px;
   }
@@ -1124,33 +1003,6 @@ body:has(dialog[open]) {
   h2 {
     font-size: 16px;
   }
-  .grid {
-    gap: 2px;
-    margin: 7px 0;
-  }
-  .cell {
-    height: 56px;
-    gap: 1px;
-    padding-top: 2px;
-  }
-  .cell small {
-    font-size: 10px;
-    line-height: 13px;
-  }
-  .cell i {
-    bottom: 2px;
-  }
-  .mini .cell {
-    height: 38px;
-  }
-  .legend {
-    gap: 11px;
-    padding-top: 11px;
-  }
-  .legend span {
-    font-size: 11px;
-    gap: 3px;
-  }
   .row,
   .entry {
     gap: 10px;
@@ -1188,9 +1040,6 @@ body:has(dialog[open]) {
   }
   .story h1 strong {
     font-size: 28px;
-  }
-  .legend {
-    gap: 7px;
   }
   header time {
     font-size: 11px;

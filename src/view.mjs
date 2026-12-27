@@ -1,6 +1,6 @@
 import { likesPage } from './likes.mjs';
 import { activities } from './plans.mjs';
-import { bookPage } from './book.mjs';
+import { bookPage, imageTile } from './book.mjs';
 import { iconPath, iconKey } from './mbti.mjs';
 import {
   createElement,
@@ -54,6 +54,7 @@ import {
   ChevronDown,
   ArrowUp,
   ArrowDown,
+  ALargeSmall,
   Utensils,
   Shirt,
   Gamepad2,
@@ -133,6 +134,7 @@ const icons = {
   ChevronDown,
   ArrowUp,
   ArrowDown,
+  ALargeSmall,
   Utensils,
   Shirt,
   Gamepad2,
@@ -185,12 +187,12 @@ const navs = {
   settings: 'Settings',
 };
 export const types = {
-  events: ['CalendarHeart', 'violet', '纪念日'],
-  plans: ['MapPin', 'blue', '计划'],
+  events: ['Heart', 'violet', '纪念日'],
+  plans: ['CalendarDays', 'blue', '计划'],
   photos: ['Camera', 'sky', '照片'],
-  logs: ['BookHeart', 'mint', '回忆'],
+  logs: ['BookHeart', 'mint', '日记'],
   cycles: ['Droplets', 'rose', '经期'],
-  predicted: ['Droplets', 'rose', '预计'],
+  predicted: ['Droplets', 'rose', '预计经期'],
 };
 export const badge = (ic, color = 'blue', size = 21) =>
   `<span class="badge ${color}">${icon(ic, size)}</span>`;
@@ -309,6 +311,39 @@ function home(state, u) {
  </div></div>`
   );
 }
+// Give room to one readable symbol per date. The order is independent
+// of the number of photos or diaries, so an anniversary is never buried.
+const markerTypes = ['events', 'plans', 'logs', 'photos'];
+const cycleType = (entries) => entries?.find((e) => e.type === 'cycles' || e.type === 'predicted');
+function dayMark(items) {
+  if (!items.length) return '';
+  const first = items[0];
+  const [symbol, , label] = types[first.type];
+  const caption =
+    (first.type === 'events' || first.type === 'plans') && first.title && [...first.title].length <= 4
+      ? first.title
+      : label;
+  const extra = items.length - 1;
+  return `<span aria-hidden="true" class="day-mark" data-kind="${first.type}">
+    ${icon(symbol, 14)}<span class="day-caption">${esc(caption)}</span>
+    ${extra ? `<b class="day-more">${extra > 99 ? '99+' : '+' + extra}</b>` : ''}
+  </span>`;
+}
+function calendarKey(mini, filter) {
+  const keys = [...markerTypes, 'cycles', 'predicted'];
+  const elements = keys
+    .map((kind) => {
+      const [symbol, , label] = types[kind];
+      const glyph = markerTypes.includes(kind) ? icon(symbol, 15) : '<i aria-hidden="true"></i>';
+      if (mini) return `<span data-kind="${kind}">${glyph}${label}</span>`;
+      const active = filter === kind;
+      const tip = active ? '显示全部标记' : '月历只标出' + label;
+      return `<button ${act('calendar-mark', kind)} data-kind="${kind}" aria-pressed="${active}" title="${tip}" aria-label="${label}，${tip}">${glyph}${label}</button>`;
+    })
+    .join('');
+  return `<div class="calendar-key" role="group" aria-label="${mini ? '月历图例' : '筛选月历标记，再点一次显示全部'}">${elements}</div>`;
+}
+
 function calendar(state, u, mini) {
   const { data, prefs } = state,
     { selected, today } = u;
@@ -319,43 +354,77 @@ function calendar(state, u, mini) {
     cells = diff(from, iso(y, m + 1, 1)) > 35 ? 42 : 35,
     to = move(from, cells - 1);
   const map = monthMap(data, prefs, from, to, today);
+  const filter = !mini && u.calendarMark;
   const body = Array.from({ length: cells }, (_, i) => {
     const d = move(from, i),
       entries = map.get(d) || [];
-    const marks = [...new Set(entries.map((e) => e.type))];
-    const sub = entries.find((e) => e.type === 'events');
-    return `<button ${act(mini ? 'open-day' : 'date', d)} aria-label="${esc([d, ...entries.map((e) => e.title)].join(' '))}" class="cell ${month(d) !== m ? 'muted' : ''} ${today === d ? 'today' : ''} ${selected === d ? 'selected' : ''} ${marks.includes('cycles') ? 'recorded' : marks.includes('predicted') ? 'predicted' : ''}">
-   <span>${day(d)}</span>${!mini && sub ? `<small>${esc(sub.title)}</small>` : ''}
-   <i>${marks
-     .filter((t) => !['cycles', 'predicted'].includes(t))
-     .map((t) => `<em class="dot ${types[t][1]}"></em>`)
-     .join('')}</i></button>`;
+    const cycle = cycleType(entries);
+    const showCycle = cycle && (!filter || filter === cycle.type);
+    const connects = (offset) => {
+      const other = cycleType(map.get(move(d, offset)));
+      return other?.id === cycle.id && other?.type === cycle.type;
+    };
+    const items = entries.filter((e) => markerTypes.includes(e.type) && (!filter || filter === e.type));
+    const classes = [
+      'cell',
+      month(d) !== m && 'muted',
+      today === d && 'today',
+      selected === d && 'selected',
+      showCycle && (cycle.type === 'cycles' ? 'recorded' : 'predicted'),
+      showCycle && i % 7 !== 0 && connects(-1) && 'continues-left',
+      showCycle && i % 7 !== 6 && connects(1) && 'continues-right',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const titles = entries.filter((e) => e.type !== 'photos').map((e) => e.title);
+    const photos = entries.length - titles.length;
+    if (photos) titles.push(photos + ' 张照片');
+    const title = esc([showDate(d, true), ...titles].join(' · '));
+    return `<button ${act(mini ? 'open-day' : 'date', d)} class="${classes}" aria-label="${title}" title="${title}" aria-pressed="${selected === d}" ${today === d ? 'aria-current="date"' : ''}>
+      <span class="day-number"><b>${day(d)}</b></span>${dayMark(items)}
+    </button>`;
   }).join('');
-  return `<div class="calendar ${mini ? 'mini' : ''}">${section(`${y} 年 ${m} 月`, `<div class="steps">${ib('prev', '上个月', 'ChevronLeft')}${btn('today', '今天', null, 'chip')}${ib('next', '下个月', 'ChevronRight')}</div>`)}
+  const reset = filter
+    ? `<button class="reset-mark" ${act('clear-mark', filter)} aria-label="清除月历筛选">${types[filter][2]}${icon('X', 13)}</button>`
+    : '';
+  return `<div class="calendar ${mini ? 'mini' : ''}">${section(`${y} 年 ${m} 月`, `${reset}<div class="steps">${ib('prev', '上个月', 'ChevronLeft')}${btn('today', '今天', null, 'chip')}${ib('next', '下个月', 'ChevronRight')}</div>`)}
  <div class="grid">${Array.from('一二三四五六日', (s) => `<div>${s}</div>`).join('')}${body}</div>
- <div class="legend">${Object.values(types)
-   .map(([, t, l]) => `<span><em class="dot ${t} ${l === '预计' ? 'hollow' : ''}"></em>${l}</span>`)
-   .join('')}</div></div>`;
+ ${calendarKey(mini, filter)}</div>`;
 }
 function datePanel(state, u) {
   const { selected: d, today } = u;
   const entries = monthMap(state.data, state.prefs, d, d, today).get(d) || [];
-  return `<section class="card">${section(showDate(d) + ' · 周' + weekdays[weekday(d)], ib('day-add', '添加到这一天', 'Plus'))}
- ${
-   entries
-     .map((e) => {
-       const [ic, t, l] = types[e.type];
-       return row(
-         e.type === 'predicted' ? 'cycle-page' : e.type === 'logs' ? 'read-diary' : e.type,
-         e.id,
-         ic,
-         t,
-         e.title,
-         [l, when(e.n), e.diary || e.companions].filter(Boolean).join(' · '),
-       );
-     })
-     .join('') || `<p>这一天还没有安排。</p>`
- }
+  const photos = entries.filter((e) => e.type === 'photos').reverse();
+  const lines = entries
+    .filter((e) => e.type !== 'photos')
+    .map((e) => {
+      const [ic, t, label] = types[e.type];
+      const detail =
+        e.type === 'cycles'
+          ? e.end
+            ? showDate(e.start) + ' – ' + showDate(e.end)
+            : '结束日期待补充'
+          : e.type === 'predicted'
+            ? '根据周期推算，仅供参考'
+            : [label, when(e.n), e.diary || e.notes || e.companions].filter(Boolean).join(' · ');
+      return row(
+        e.type === 'predicted' ? 'cycle-page' : e.type === 'logs' ? 'read-diary' : e.type,
+        e.id,
+        ic,
+        t,
+        e.title,
+        detail,
+      );
+    })
+    .join('');
+  const gallery = photos.length
+    ? `<div class="day-gallery">
+    <small>${icon('Camera', 15)} 当天照片 · ${photos.length} 张</small>
+    <div>${photos.map((p) => imageTile(state.data, p)).join('')}</div>
+  </div>`
+    : '';
+  return `<section class="card day-panel">${section(showDate(d) + ' · 周' + weekdays[weekday(d)], ib('day-add', '添加到这一天', 'Plus'))}
+ ${lines || gallery ? lines + gallery : '<p>这一天还没有安排。</p>'}
  <div class="day-actions">${btn('date-activity', '计划一次', 'MapPin', 'soft')}${btn('date-event', '纪念日', 'Gift', 'soft')}${d <= today ? btn('date-cycle', '记经期', 'Droplets', 'soft') + btn('date-log', '写回忆', 'BookHeart', 'soft') : ''}</div></section>`;
 }
 function calendarPage(state, u) {
@@ -437,7 +506,7 @@ export function logList(data, activityId = '') {
       group = ym;
       return (
         title +
-        `<button class="entry" ${act('read-diary', l.id)}><span class="stamp">${l.date ? day(l.date) : '—'}<small>${l.date ? '周' + weekdays[weekday(l.date)] : ''}</small></span><span class="fill"><b>${esc(a?.title || '日记')}${data.plans.some((p) => p.logId === l.id) ? ' · 计划已实现' : ''}</b><small>${esc(l.companions || '只有我们俩')}</small><span class="diary">${esc(l.diary)}</span></span>${icon('ChevronRight', 16)}</button>`
+        `<button class="entry" ${act('read-diary', l.id)}><span class="stamp">${l.date ? day(l.date) : '—'}<small>${l.date ? '周' + weekdays[weekday(l.date)] : ''}</small></span><span class="fill"><b>${esc(a?.title || '日记')}${data.plans.some((p) => p.logId === l.id) ? ' · 计划已完成' : ''}</b><small>${esc(l.companions || '只有我们俩')}</small><span class="diary">${esc(l.diary)}</span></span>${icon('ChevronRight', 16)}</button>`
       );
     })
     .join('');
@@ -508,7 +577,7 @@ export function page(state, u, canImport) {
     home: 'add',
     calendar: ['day-add', 'events', 'cycles'][u.tab],
     likes: 'like-new',
-    activities: u.tab ? 'pick-plan' : 'activities',
+    activities: ['activities', 'pick-plan', 'check-in'][u.tab],
   }[current];
   const main = {
     home,
@@ -537,6 +606,6 @@ export function page(state, u, canImport) {
       '',
     )}</nav><div class="side-end">${btn('sync', online ? '私人空间' : '连接中断', online ? 'CircleCheck' : 'Cloud', 'plain')}<small>J人情侣APP · ${APP_VERSION}</small></div></aside>
  <main><header><div><h1>${current === 'likes' ? '喜好手册' : names[current]}</h1><time><span class="year-prefix">${year(today)}年</span>${showDate(today)} · 星期${weekdays[weekday(today)]}</time></div>
- <div>${ib('sync', '私人空间', online ? 'CircleCheck' : 'Cloud')}${ib('reminder-list', '今日提醒', 'Bell')}${action ? btn(action, current === 'activities' ? (u.tab ? '计划一次' : '新建类型') : '添加', 'Plus', 'primary') : ''}</div></header>
+ <div>${ib('sync', '私人空间', online ? 'CircleCheck' : 'Cloud')}${ib('reminder-list', '今日提醒', 'Bell')}${action ? btn(action, current === 'activities' ? ['新建类型', '计划一次', '记一次'][u.tab] : '添加', 'Plus', 'primary') : ''}</div></header>
  ${!online ? btn('sync', '网络中断，当前显示上次读取的内容 · 重新连接', 'RefreshCw', 'cloud-banner') : canImport ? btn('sync', '发现本机旧版记录 · 查看导入选项', 'Cloud', 'cloud-banner') : ''}${main[current](state, u)}</main>`;
 }

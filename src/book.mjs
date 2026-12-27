@@ -43,7 +43,7 @@ export function groups(data, book) {
 
 export const photo = (id, full = false) =>
   `<img data-media="${esc(id)}" ${full ? 'data-full' : ''} alt="照片">`;
-const imageTile = (
+export const imageTile = (
   data,
   p,
   choose = false,

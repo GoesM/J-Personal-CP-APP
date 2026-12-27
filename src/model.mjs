@@ -142,13 +142,25 @@ export function monthMap(data, prefs, from, to, today) {
   }
   return map;
 }
-export function sortedActivities(data) {
+const activityNames = new Intl.Collator('zh-CN', { numeric: true });
+function countByActivity(entries) {
   const counts = new Map();
-  for (const log of data.logs)
-    if (log.activityId) counts.set(log.activityId, (counts.get(log.activityId) || 0) + 1);
+  for (const { activityId } of entries)
+    if (activityId) counts.set(activityId, (counts.get(activityId) || 0) + 1);
+  return counts;
+}
+
+export function sortedActivities(data, order = 'score', ascending = order === 'name') {
+  const counts = countByActivity(data.logs);
+  const pending = countByActivity(pendingPlans(data));
+  const field = order === 'pending' ? 'pendingCount' : order === 'count' ? 'count' : 'score';
+  const direction = ascending ? 1 : -1;
   return data.activities
-    .map((a) => ({ ...a, count: counts.get(a.id) || 0 }))
-    .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title, 'zh'));
+    .map((a) => ({ ...a, count: counts.get(a.id) || 0, pendingCount: pending.get(a.id) || 0 }))
+    .sort((a, b) => {
+      if (order === 'name') return direction * activityNames.compare(a.title, b.title);
+      return direction * (a[field] - b[field]) || activityNames.compare(a.title, b.title);
+    });
 }
 export function schedule(data, prefs, today) {
   const table = new Map(),

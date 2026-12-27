@@ -67,6 +67,55 @@ test('半星与整星按兴趣值降序排列，次数仍按活动分别统计',
   );
 });
 
+test('活动类型可双向排序，数字同值按中文名称自然序，同名同值保留原顺序', () => {
+  const { data } = fresh();
+  data.activities = [
+    { id: 'walk', title: '散步', score: 4.5 },
+    { id: 'ten', title: '电影 10', score: 5 },
+    { id: 'two', title: '电影 2', score: 5 },
+    { id: 'bike', title: '骑行', score: 0.5 },
+    { id: 'again', title: '电影 2', score: 5 },
+  ];
+  data.logs = [{ activityId: 'walk' }, { activityId: 'walk' }, { activityId: 'bike' }, { activityId: '' }];
+  data.plans = [
+    { activityId: 'ten', date: '2000-01-01', logId: '' },
+    { activityId: 'bike', date: '2099-01-01', logId: '' },
+    { activityId: 'bike', date: '2099-02-02', logId: '' },
+  ];
+  const original = structuredClone(data);
+  const ids = (...options) => sortedActivities(data, ...options).map((a) => a.id);
+  assert.deepEqual(ids(), ['two', 'again', 'ten', 'walk', 'bike']);
+  assert.deepEqual(ids('score', true), ['bike', 'walk', 'two', 'again', 'ten']);
+  assert.deepEqual(ids('name'), ['two', 'again', 'ten', 'bike', 'walk']);
+  assert.deepEqual(ids('name', false), ['walk', 'bike', 'ten', 'two', 'again']);
+  assert.deepEqual(ids('count'), ['walk', 'bike', 'two', 'again', 'ten']);
+  assert.deepEqual(ids('count', true), ['two', 'again', 'ten', 'bike', 'walk']);
+  assert.deepEqual(ids('pending'), ['bike', 'ten', 'two', 'again', 'walk']);
+  assert.deepEqual(ids('pending', true), ['two', 'again', 'walk', 'ten', 'bike']);
+  assert.deepEqual(data, original);
+});
+
+test('直接记录、完成计划与取消关联时独立更新打卡次数和待完成计划数', () => {
+  const { data } = fresh();
+  for (const order of ['score', 'name', 'count', 'pending'])
+    assert.deepEqual(sortedActivities(data, order), []);
+  data.activities = [{ id: 'a', title: '猫咖', score: 4.5, plan: '2020-01-01' }];
+  const totals = () => sortedActivities(data).map(({ count, pendingCount }) => [count, pendingCount]);
+  assert.deepEqual(totals(), [[0, 1]]);
+  data.plans = [];
+  assert.deepEqual(totals(), [[0, 0]]);
+  data.plans.push({ id: 'p', date: '2020-01-01', activityId: 'a', logId: '' });
+  data.logs.push({ id: 'direct', date: '', activityId: 'a' });
+  assert.deepEqual(totals(), [[1, 1]]);
+  data.logs.push({ id: 'linked', date: '2020-01-03', activityId: 'a' });
+  data.plans[0].logId = 'linked';
+  assert.deepEqual(totals(), [[2, 0]]);
+  data.plans[0].logId = '';
+  assert.deepEqual(totals(), [[2, 1]]);
+  data.logs.pop();
+  assert.deepEqual(totals(), [[1, 1]]);
+});
+
 test('同兴趣活动的排序与日期无关，旧计划仍可在日历和提醒中读取', () => {
   const { data, prefs } = fresh();
   data.activities = [

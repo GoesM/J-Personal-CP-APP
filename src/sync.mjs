@@ -234,7 +234,7 @@ function memoryTitle(row, profile) {
 }
 function fieldValue([key], row, maps) {
   if (has(references, key)) {
-    if (key === 'logId' && !row[key]) return '待实现';
+    if (key === 'logId' && !row[key]) return '待完成';
     if (!row[key]) return key === 'coverId' ? '默认封面' : '未关联';
     const item = maps[references[key]].get(row[key]);
     if (!item) return '已解除关联';

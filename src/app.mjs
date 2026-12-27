@@ -4,6 +4,8 @@ import { createUpdater } from './update-ui.mjs';
 import { fileSize } from './original.mjs';
 import {
   activityButtons,
+  activityOrder,
+  orderChoices,
   pendingFor,
   planDetail,
   planChoices,
@@ -159,6 +161,7 @@ function message(error) {
 function go(section, tab = 0) {
   close();
   ui.section = section;
+  ui.calendarMark = '';
   handbook.clear();
   ui.book = newBook();
   ui.tab = tab;
@@ -202,6 +205,7 @@ function lock(url = '', status = 'offline') {
   pendingLikeEditor = null;
   handbook.clear();
   ui.section = 'home';
+  ui.calendarMark = '';
   ui.book = newBook();
   library.reset();
   void writeLocal({ cover: null }).catch(() => toast('清理合照缓存失败，请检查本机存储。'));
@@ -562,7 +566,7 @@ function edit(kind, id = '', seed = {}) {
     form.dataset.defaultCompanions = defaults;
     form.dataset.originalCompanions = v.planId ? defaults : (v.companions ?? defaults);
     form.dataset.selectedPlan = form.elements.planId?.value || '';
-    if (v.planId) form.querySelector('[type=submit]').textContent = '保存并标记已实现';
+    if (v.planId) form.querySelector('[type=submit]').textContent = '保存并完成计划';
   }
 }
 async function persist(form) {
@@ -720,9 +724,9 @@ async function persist(form) {
   }
   if (kind === 'activities' && form.dataset.createPlan && find('activities', r.id))
     return edit('plans', '', { activityId: r.id, date: form.dataset.createPlan });
-  if (kind === 'plans') return toast(id ? '计划已修改' : '已加入待实现计划');
+  if (kind === 'plans') return toast(id ? '计划已修改' : '已加入「待完成的计划」');
   if (kind === 'logs' && val('planId') && !id && state.data.plans.some((p) => p.logId === r.id))
-    return toast('已记入日记，计划已实现');
+    return toast('打卡成功，计划已完成');
   if (kind === 'upload') return toast('照片已加入回忆册');
   if (kind === 'cover') return toast('首页合照已更新');
   if (kind === 'mbti')
@@ -737,7 +741,7 @@ function remove(kind, id) {
     kind === 'activities'
       ? (planCount ? '同时移除 ' + planCount + ' 份相关计划。' : '') + '关联的日记和照片会保留。'
       : kind === 'logs' && state.data.plans.some((p) => p.logId === id)
-        ? '这条日记关联的计划会恢复为待实现。'
+        ? '关联的计划会回到「待完成的计划」。'
         : kind === 'plans' && find(kind, id).logId
           ? '已记录的日记仍会保留。'
           : kind === 'events'
@@ -759,8 +763,8 @@ function detail(id, draw = false) {
     draw ? '这次就去…' : '活动类型',
     `<div class="outing-head outing-detail">${outingArt(a.title)}<div class="outing-title"><h2>${esc(a.title)}</h2>${stars(a.score)}</div>${ib('activities', '编辑活动类型', 'Pencil', id)}</div>
    <p>${icon('Users', 16)} ${esc(a.companions || '只有我们俩')}</p>${a.notes ? '<div class="diary">' + esc(a.notes) + '</div>' : ''}
-   ${queue.length ? '<div><b>待实现 · ' + queue.length + '</b>' + queue.map((p) => row('plans', p.id, 'CalendarDays', 'blue', showDate(p.date, true), [p.companions || '只有我们俩', p.notes].filter(Boolean).join(' · '))).join('') + '</div>' : ''}
-   <div class="section"><b>一起做过 ${a.count} 次</b>${draw ? btn('draw', '换一个', 'Dices', 'link', id) : ''}</div>
+   ${queue.length ? '<div><b>待完成的计划 · ' + queue.length + '</b>' + queue.map((p) => row('plans', p.id, 'CalendarDays', 'blue', showDate(p.date, true), [p.companions || '只有我们俩', p.notes].filter(Boolean).join(' · '))).join('') + '</div>' : ''}
+   <div class="section"><b>打卡记录 · ${a.count} 次</b>${draw ? btn('draw', '换一个', 'Dices', 'link', id) : ''}</div>
    <div>${logList(state.data, id)}</div>`,
     activityButtons(id),
   );
@@ -768,7 +772,7 @@ function detail(id, draw = false) {
 function showPlan(id) {
   const p = find('plans', id);
   modal(
-    p.logId ? '已实现' : '约会计划',
+    p.logId ? '已完成的计划' : '约会计划',
     planDetail(state.data, p),
     p.logId
       ? btn('remove', '删除计划', 'Trash2', 'danger', id) +
@@ -779,7 +783,7 @@ function showPlan(id) {
   );
 }
 function pickPlan(date) {
-  const acts = sortedActivities(state.data);
+  const acts = sortedActivities(state.data, ui.activityOrder, ui.activityAscending);
   modal(
     '选择活动类型',
     acts.length
@@ -793,11 +797,11 @@ function pickPlan(date) {
   );
   dialog.querySelector('form').dataset.date = date;
 }
-function chooseLog(date) {
-  const acts = sortedActivities(state.data);
+function chooseLog(date, checkIn = false) {
+  const acts = sortedActivities(state.data, ui.activityOrder, ui.activityAscending);
   modal(
-    '写回忆',
-    `<div>${row('direct-log', '', 'NotebookPen', 'mint', '直接写日记', '活动和日期都可以留空')}${acts.map((a) => row('choose-parent', a.id, 'Heart', 'blue', a.title, '已记录 ' + a.count + ' 次')).join('')}</div>`,
+    checkIn ? '选择要打卡的活动' : '写回忆',
+    `<div>${checkIn ? '' : row('direct-log', '', 'NotebookPen', 'mint', '直接写日记', '活动和日期都可以留空')}${acts.map((a) => row('choose-parent', a.id, 'Heart', 'blue', a.title, '已记录 ' + a.count + ' 次')).join('')}</div>`,
     btn('new-log-parent', '新建活动并记录', 'Plus', 'primary'),
   );
   dialog.querySelector('form').dataset.date = date;
@@ -814,7 +818,9 @@ function quick(d) {
 function openPhoto(id) {
   const data = state.data;
   const p = find('photos', id);
-  const rows = entries(data, ui.section === 'logs' ? ui.book : newBook()).filter((i) => i.kind === 'photos');
+  const rows = entries(data, ui.section === 'logs' ? ui.book : newBook()).filter(
+    (i) => i.kind === 'photos' && (ui.section !== 'calendar' || i.date === ui.selected),
+  );
   const n = rows.findIndex((i) => i.id === id);
   const arrows =
     n >= 0 && rows.length > 1
@@ -997,6 +1003,7 @@ function dropIdentity() {
   handbook.clear();
   state = { ...state, actor: '' };
   ui.section = 'home';
+  ui.calendarMark = '';
   ui.book = newBook();
   ui.tab = ui.filter = 0;
   close();
@@ -1117,7 +1124,7 @@ async function action(a, id, button) {
                 linked.id,
                 'CircleCheck',
                 'mint',
-                '已实现 · ' + showDate(linked.date, true),
+                '已完成的计划 · ' + showDate(linked.date, true),
                 linked.notes || '查看原计划',
               )
             : ''),
@@ -1149,6 +1156,12 @@ async function action(a, id, button) {
     case 'filter':
       ui.filter = Number(id);
       return render();
+    case 'clear-mark':
+    case 'calendar-mark':
+      ui.calendarMark = ui.calendarMark === id ? '' : id;
+      render();
+      root.querySelector('.calendar-key [data-kind="' + id + '"]')?.focus({ preventScroll: true });
+      return;
     case 'prev':
     case 'next': {
       const date = iso(year(d), month(d) + (a === 'prev' ? -1 : 1), 1);
@@ -1162,7 +1175,17 @@ async function action(a, id, button) {
     case 'date':
     case 'open-day':
       ui.selected = id;
-      return a === 'open-day' ? go('calendar') : render();
+      if (a === 'open-day') go('calendar');
+      else render();
+      root.querySelector('.cell.selected')?.focus({ preventScroll: true });
+      // Reveal the day heading and its first item above the bottom navigation.
+      if (window.matchMedia('(max-width:800px)').matches) {
+        const panel = root.querySelector('.day-panel').getBoundingClientRect();
+        const bottom = root.querySelector('aside').getBoundingClientRect().top;
+        const offset = panel.top + Math.min(panel.height, 124) - bottom;
+        if (offset > 0) window.scrollBy(0, offset);
+      }
+      return;
     case 'profile':
     case 'preferences':
     case 'mbti':
@@ -1176,6 +1199,23 @@ async function action(a, id, button) {
     case 'mt-clear':
     case 'mt-reset':
       return changePicker(button.form, a, id);
+    case 'activity-order':
+      modal('活动排序', orderChoices(ui));
+      dialog.querySelector('[data-action=choose-order][aria-pressed=true]')?.focus({ preventScroll: true });
+      return;
+    case 'choose-order':
+    case 'reverse-order': {
+      if (a === 'choose-order') {
+        close();
+        if (ui.activityOrder === id || activityOrder(id) !== id) return;
+        ui.activityOrder = id;
+        ui.activityAscending = id === 'name';
+      } else ui.activityAscending = !ui.activityAscending;
+      render();
+      const control = a === 'choose-order' ? 'activity-order' : 'reverse-order';
+      root.querySelector('[data-action=' + control + ']')?.focus({ preventScroll: true });
+      return writeLocal({ activityOrder: ui.activityOrder, activityAscending: ui.activityAscending });
+    }
     case 'activity-view':
       if (!['compact', 'cards'].includes(id) || ui.activityView === id) return;
       ui.activityView = id;
@@ -1215,6 +1255,8 @@ async function action(a, id, button) {
       return edit('events', '', { month: month(d), day: day(d) });
     case 'date-cycle':
       return edit('cycles', '', { start: d });
+    case 'check-in':
+      return chooseLog(ui.today, true);
     case 'date-log':
     case 'choose-log':
       return chooseLog(a === 'date-log' ? d : ui.today);
@@ -1386,7 +1428,7 @@ dialog.addEventListener('change', (event) => {
       fields.companions.value = p ? p.companions : form.dataset.originalCompanions;
     }
     form.dataset.selectedPlan = chosen;
-    form.querySelector('[type=submit]').textContent = p && !p.logId ? '保存并标记已实现' : '保存';
+    form.querySelector('[type=submit]').textContent = p && !p.logId ? '保存并完成计划' : '保存';
     return;
   }
   if (!el.matches('form[data-form=events] select[name=month],form[data-form=events] select[name=calendar]'))
@@ -1425,6 +1467,9 @@ window.cpBack = () => {
 async function start() {
   local = (await call('load')) || {};
   ui.activityView = local.activityView === 'compact' ? 'compact' : 'cards';
+  ui.activityOrder = activityOrder(local.activityOrder);
+  ui.activityAscending =
+    typeof local.activityAscending === 'boolean' ? local.activityAscending : ui.activityOrder === 'name';
   state = fresh();
   state.actor = '';
   handbook.clear();

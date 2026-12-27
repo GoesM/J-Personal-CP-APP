@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { groups, entries, tags, newBook } from '../src/book.mjs';
 import { completedOutings, planChoices, syncPlanLink, pendingFor, planDescription } from '../src/plans.mjs';
 
-test('已实现以活动日记为准，包含空记、补记，按实际日期排序，每次只显示一次', () => {
+test('打卡记录以活动日记为准，包含空记、补记，按实际日期排序，每次只显示一次', () => {
   const direct = { id: 'direct', activityId: 'cat', date: '2026-12-20', diary: '' };
   const linked = { id: 'linked', activityId: 'cat', date: '2026-12-01', diary: '晚饭后散步' };
   const unknown = { id: 'unknown', activityId: 'tea', date: '', diary: '' };
@@ -77,7 +77,7 @@ test('照片与日记按年月聚合，跨年、闰日和无日期记录保持�
   assert.deepEqual(tags(data, data.photos[2]), []);
   assert.equal(data.photos[1].albumId, 'archive');
 });
-test('记一次只关联选择的计划，取消关联恢复待实现，已实现计划不能重复使用', () => {
+test('记一次只关联选择的计划，取消关联恢复待完成，已完成计划不能重复使用', () => {
   const book = {
     plans: ['2026-03-08', '2026-02-03'].map((date, i) => ({
       id: 'p' + i,
@@ -96,7 +96,7 @@ test('记一次只关联选择的计划，取消关联恢复待实现，已实�
   syncPlanLink(book, log, 'p1');
   assert.doesNotMatch(planChoices(book, 'cat', '', ''), /p1|<备注>/);
   assert.match(planChoices(book, 'cat', log.id, 'p1'), /value="p1" selected/);
-  assert.throws(() => syncPlanLink(book, { ...log, id: 'other' }, 'p1'), /已经实现/);
+  assert.throws(() => syncPlanLink(book, { ...log, id: 'other' }, 'p1'), /已经完成/);
   assert.match(planDescription(book, 'p0', log.id), /回到/);
   syncPlanLink(book, log, 'p0');
   assert.deepEqual(

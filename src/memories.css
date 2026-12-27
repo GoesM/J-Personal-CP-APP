@@ -511,15 +511,9 @@ img[data-media].unavailable {
   background: #ffedf4;
   color: #ab4672;
 }
-.dot.sky {
-  background: #398cdd;
-}
 .badge.sky {
   background: #e3f2fe;
   color: #2b79ce;
-}
-.legend {
-  flex-wrap: wrap;
 }
 /* Shared cover */
 .hero .cover-art {

@@ -693,6 +693,9 @@ module.exports = async (win, app) => {
     await require('./activity-ui.cjs')({
       win, js, click, fill, field, ids, until, visible, reload, shot, readCloud,
     });
+    await require('./calendar-ui.cjs')({
+      win, js, click, ids, visible, reload, shot, readCloud,
+    });
     await require('./likes-ui.cjs')({
       win, js, click, fill, field, ids, until, visible, reload, shot, readCloud, files,
     });

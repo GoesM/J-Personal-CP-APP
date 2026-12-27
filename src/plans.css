@@ -178,13 +178,24 @@ form[data-form='logs'] footer {
     box-shadow: inset 0 0 0 1px #bcdfff;
   }
 }
+@media (min-width: 651px) and (max-width: 1350px) {
+  .plan-tabs button {
+    padding-inline: 14px;
+    gap: 6px;
+  }
+}
 @media (max-width: 650px) {
+  .plan-tabs small {
+    padding-inline: 5px;
+    flex: none;
+  }
   .plan-tabs {
     width: 100%;
     justify-content: space-between;
   }
   .plan-tabs button {
-    flex: 1 0 auto;
+    flex: 1 1 auto;
+    min-width: 0;
     justify-content: center;
     padding-inline: 4px;
     gap: 5px;
@@ -216,6 +227,12 @@ form[data-form='logs'] footer {
     display: none;
   }
   .plan-tabs button {
+    font-size: 12px;
     gap: 3px;
+    padding-inline: 2px;
+  }
+  .plan-tabs small {
+    font-size: 11px;
+    padding-inline: 4px;
   }
 }
